@@ -19,3 +19,8 @@ labels:
   - pairs:
       app.kubernetes.io/part-of: pacman-app
     includeSelectors: false
+
+configMapGenerator:
+  - name: mongo-config
+    literals:
+      - MONGO_LOG_VERBOSITY=0
