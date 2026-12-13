@@ -202,7 +202,7 @@ flowchart LR
 
 | Componente | Namespace | Imagen | Réplicas | Requests → Limits | Arquitectura |
 |---|---|---|---|---|---|
-| `httpd-demo` | `httpd-demo` | `nginxinc/nginx-unprivileged:1.29-alpine` | 2 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
+| `httpd-demo` | `httpd-demo` | `nginxinc/nginx-unprivileged:1.31.7-alpine` | 2 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
 | `guestbook` | `guestbook` | `nginxinc/nginx-unprivileged:1.29-alpine` | 2 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
 | `redis-leader` | `guestbook` | `redis:7.2-alpine` | 1 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
 | `redis-follower` | `guestbook` | `gcr.io/google_samples/gb-redis-follower:v2` | 2 | `50m/64Mi` → `100m/128Mi` | solo amd64 |

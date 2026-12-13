@@ -1,5 +1,7 @@
 # MongoDB for Pacman high scores, persisted on the mongo-storage PVC.
 # Recreate strategy: the ReadWriteOnce volume can only be attached to one pod.
+# Non-secret runtime configuration goes in mongo-config (kustomization.yaml),
+# not in mongo-init (which is only a first-start init script).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,7 +33,7 @@ spec:
         - name: mongo
           image: docker.io/library/mongo:5.0
           imagePullPolicy: IfNotPresent
-          args: ["--bind_ip_all"]
+          args: ["--bind_ip_all", "--setParameter", "logLevel=$(MONGO_LOG_VERBOSITY)"]
           ports:
             - containerPort: 27017
               name: mongo
@@ -58,6 +60,11 @@ spec:
                 secretKeyRef:
                   name: pacman-mongodb
                   key: password
+            - name: MONGO_LOG_VERBOSITY
+              valueFrom:
+                configMapKeyRef:
+                  name: mongo-config # Kustomize lo reescribe a mongo-config-<hash>
+                  key: MONGO_LOG_VERBOSITY
           securityContext:
             allowPrivilegeEscalation: false
           resources:
