@@ -2,6 +2,7 @@
 # user (from Secret pacman-mongodb) with readWrite on the pacman database.
 # Runs only when /data/db is empty. "${mongo[@]}" and _js_escape are provided
 # by the image's docker-entrypoint.sh (already authenticated as root).
+# NOTE: Do not add configuration variables here; use mongo-config in kustomization.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
