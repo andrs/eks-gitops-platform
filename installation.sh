@@ -171,6 +171,16 @@ setup_iam() {
       die "$iid already has instance profile $assoc - attach these policies to its role instead: $ALB_POLICY, $ESO_POLICY, AmazonEBSCSIDriverPolicy"
     fi
   done
+
+  # Pods reach IMDS through Cilium's extra routing hop; IMDSv2 token replies need hop limit >= 3
+  for iid in "${INSTANCE_IDS[@]}"; do
+    local hop
+    hop="$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].MetadataOptions.HttpPutResponseHopLimit' --output text)"
+    if (( hop < 3 )); then
+      aws ec2 modify-instance-metadata-options --instance-id "$iid" --http-put-response-hop-limit 3 --http-endpoint enabled >/dev/null
+      info "$iid: IMDS hop limit $hop -> 3"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------

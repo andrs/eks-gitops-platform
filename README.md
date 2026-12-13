@@ -211,6 +211,7 @@ flowchart LR
    It performs these steps:
    - 🏷️ sets each node's `spec.providerID` (needed for LB instance targets)
    - 🪪 creates IAM policies and the `ec2-kubeadm-node-role` instance profile on the nodes
+   - 📡 raises the IMDS hop limit to `3`, so pods behind Cilium can get IMDSv2 tokens
    - 🔌 adds a self-referencing node-to-node rule to the node security group (kubelet `10250`, Cilium VXLAN, DNS)
    - 🧭 points CoreDNS upstream at `169.254.169.253`, because the VPC resolver `10.0.0.2` falls inside Cilium's pod CIDR
    - 🔐 creates the Secrets Manager secret with generated passwords
@@ -417,6 +418,7 @@ DRY_RUN=server ./scripts/validate.sh  # server-side dry-run against the current 
 |---|---|
 | `kubectl logs` → `dial tcp <node>:10250: i/o timeout` | Node SG blocks node-to-node traffic. `installation.sh` adds a self-referencing all-traffic rule |
 | App stuck `Unknown`, repo-server can't reach GitHub | Pod DNS. Cilium's pod pool `10.0.0.0/8` overlaps the VPC resolver `10.0.0.2`, so CoreDNS must forward to `169.254.169.253` |
+| LB controller / EBS CSI: `failed to introspect region from EC2Metadata` | IMDSv2 token replies are dropped. Set the instance metadata hop limit to `3` |
 | `<app>-public` has no hostname | `kubectl -n kube-system logs deploy/aws-load-balancer-controller`, the node `providerID`, and the instance profile |
 | `pacman-mongodb` Secret missing | `kubectl -n pacman describe externalsecret pacman-mongodb`, the Secrets Manager secret, and IAM |
 | PVC `Pending` | `kubectl -n kube-system get pods -l app.kubernetes.io/name=aws-ebs-csi-driver`, and `AmazonEBSCSIDriverPolicy` |
