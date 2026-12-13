@@ -49,6 +49,7 @@ kubectl -n argocd port-forward svc/argocd-server 8080:443
 |---|---|
 | README | [README.md](README.md) |
 | Arquitectura | [strategy/arquitectura.md](strategy/arquitectura.md) |
+| Gateway API, Traefik y NLB | [strategy/gateway-api-traefik-nlb.md](strategy/gateway-api-traefik-nlb.md) |
 | Despliegue | [strategy/despliegue.md](strategy/despliegue.md) |
 | GitHub Actions | [github-actions.md](github-actions.md) |
 
