@@ -458,3 +458,60 @@ hostname del NLB.
 - El listener es **HTTP** (sin TLS) porque el entorno no tiene dominio ni certificado. Para HTTPS se
   añadiría un listener `HTTPS` con `certificateRefs` en los values de Traefik y `spec.hostnames` en
   las rutas.
+
+## 7. Decisiones de diseño y preguntas frecuentes
+
+### 7.1 ¿Por qué Argo CD con Kustomize?
+
+- **Argo CD renderiza la aplicación completa** a partir del commit, compara cada objeto con el estado
+  vivo del clúster y aplica solo los que difieren (`ApplyOutOfSyncOnly=true`, en el ApplicationSet).
+  Un cambio de imagen en `httpd-demo` solo toca el Deployment; el Service, el PDB y el HTTPRoute
+  renderizan igual y no se tocan.
+- **Kustomize** da YAML válido y revisable en cada PR, sin plantillas. La base `apps/pacman/base` se
+  reutiliza en EKS y en EC2 sin duplicar Deployments.
+- **Límites**: Kustomize no tiene lógica (condicionales, bucles). Por eso los charts de terceros
+  (LB Controller, External Secrets, EBS CSI, Traefik) se instalan con Helm a través de Argo CD.
+- **Secretos**: nunca van en el repositorio. Se obtienen de Secrets Manager mediante External Secrets.
+
+### 7.2 ¿Es adecuado para un clúster de microservicios?
+
+Sí, mientras los servicios compartan una estructura parecida (Deployment, Service, PDB, ServiceAccount).
+Cada servicio tiene su carpeta `apps/<servicio>/` con overlays por entorno, y el ApplicationSet crea una
+Application por directorio. Conviene complementarlo con Helm cuando:
+
+- hay muchos servicios casi idénticos y se quiere un chart genérico con un `values.yaml` por servicio;
+- se necesita lógica (condicionales, valores calculados);
+- se quieren publicar paquetes reutilizables entre equipos, con versionado.
+
+### 7.3 ¿Para qué sirve el job `deploy` de GitHub Actions?
+
+El job **no entrega los manifiestos**; eso lo hace Argo CD leyendo Git. Sus tareas son:
+
+1. Ejecutar `installation.sh install`, idempotente, que prepara lo que Argo CD no gestiona: IAM, regla
+   del security group, CoreDNS, secreto de Secrets Manager y la instalación de Argo CD.
+2. Esperar a que Argo CD sincronice **ese commit exacto** (`EXPECTED_REVISION=github.sha`), para que el
+   resultado del job refleje si el cambio llegó al clúster.
+3. Publicar el estado y las URLs en el resumen del job.
+
+**Estado actual**: el job queda `pending` porque no hay runner registrado en el bastion. Los cambios se
+despliegan igualmente, porque Argo CD lee Git; lo que falta es la verificación automática.
+
+### 7.4 ¿Por qué hace falta un bastion?
+
+No es un requisito del pipeline, sino de la red:
+
+- El API de Kubernetes está en una subred privada y su security group solo admite `6443` desde la VPC.
+- Los runners hospedados por GitHub corren fuera de la VPC y no pueden conectarse a ese API.
+- Por eso el job `deploy` necesita un runner **dentro** de la red. El bastion es el sitio práctico porque
+  ya tiene `kubectl`, `aws` y el kubeconfig.
+
+Alternativas para que el despliegue sea completamente automático, sin acciones manuales en el bastion:
+
+| Opción | Ventaja | Inconveniente |
+|---|---|---|
+| Runner self-hosted en una instancia privada dedicada (sin IP pública, salida por NAT) | Disparo automático en cada push; sin puertos de entrada | Una instancia más que mantener |
+| GitHub Actions + AWS CodeBuild dentro de la VPC, con OIDC | Sin claves de larga duración; nada expuesto | Más piezas (roles IAM, proyecto de CodeBuild) |
+| Exponer el API de Kubernetes a GitHub | Sin runner | No recomendado: el API quedaría accesible desde Internet |
+
+Recomendación: Argo CD para la entrega, el job de GitHub solo para validar y verificar, y un runner en
+una instancia privada para `installation.sh`. El bastion queda como acceso de administración.
