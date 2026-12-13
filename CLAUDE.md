@@ -17,6 +17,11 @@ Run from the bastion (`kubectl` pointing at the cluster, AWS credentials with IA
   `eks-gitops-app`. Push changes there before installing, because local edits are not deployed.
 - Useful overrides (env vars): `AWS_REGION`, `VPC_ID`, `PUBLIC_SUBNET_ID`, `GIT_REPO_URL`,
   `GIT_REVISION`, `EXPECTED_REVISION` (wait until Argo CD runs this commit), `WAIT_TIMEOUT`.
+- Reinstalling after `cleanup.sh` is handled by `installation.sh`: it restores the Secrets Manager
+  secret if it is pending deletion, realigns the AWS LB Controller webhook `caBundle` with
+  `Secret kube-system/aws-load-balancer-tls` (the chart makes a new CA per render, and a mismatch
+  blocks every Service with `x509: certificate signed by unknown authority`), and terminates and
+  restarts stuck Argo CD syncs. Details: `strategy/flujo-argocd.md` §5.
 - CI: `.github/workflows/deploy.yaml` validates on `ubuntu-latest`, then runs `installation.sh` on a
   self-hosted runner labelled `ec2-kubeadm-deployer` (see `github-actions.md`).
 

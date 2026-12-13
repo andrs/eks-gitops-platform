@@ -71,6 +71,8 @@ preflight() {
   kubectl version --request-timeout=10s >/dev/null 2>&1 || die "kubectl cannot reach the current cluster"
   AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" || die "AWS credentials not working"
   export AWS_ACCOUNT_ID
+  # GitHub Actions logs of a public repo are public: hide the account ID
+  [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::add-mask::$AWS_ACCOUNT_ID"
   info "kube context : $(kubectl config current-context)"
   info "AWS account  : $AWS_ACCOUNT_ID   region: $AWS_REGION"
   info "cluster name : $CLUSTER_NAME"
@@ -238,8 +240,16 @@ print(json.dumps(cm))' | kubectl apply -f - >/dev/null 2>&1
 # ---------------------------------------------------------------------------
 setup_secret() {
   log "AWS Secrets Manager secret $APP_SECRET"
-  if aws secretsmanager describe-secret --secret-id "$APP_SECRET" >/dev/null 2>&1; then
-    info "exists (left unchanged)"
+  local deleted
+  if deleted="$(aws secretsmanager describe-secret --secret-id "$APP_SECRET" --query DeletedDate --output text 2>/dev/null)"; then
+    if [[ "$deleted" != "None" ]]; then
+      # A previous cleanup.sh / uninstall scheduled it for deletion (7-day recovery window):
+      # it still "exists", but GetSecretValue fails and the ExternalSecret never becomes Ready.
+      aws secretsmanager restore-secret --secret-id "$APP_SECRET" >/dev/null
+      info "was scheduled for deletion - restored"
+    else
+      info "exists (left unchanged)"
+    fi
   else
     local doc
     doc="$(printf '{"root-username":"root","root-password":"%s","username":"pacman","password":"%s"}' \
@@ -299,6 +309,65 @@ app_status() { kubectl -n argocd get applications.argoproj.io "$1" \
 app_revision() { kubectl -n argocd get applications.argoproj.io "$1" \
   -o jsonpath='{.status.sync.revision}' 2>/dev/null || true; }
 
+# The aws-load-balancer-controller chart generates a new self-signed CA on EVERY Helm render.
+# If Argo CD applies the TLS Secret and the webhook configurations from different renders
+# (e.g. a sync retry after a reinstall), the API server rejects the webhook certificate:
+#   failed calling webhook "mservice.elbv2.k8s.aws": x509: certificate signed by unknown authority
+# That webhook intercepts every Service, so External Secrets, Traefik and the apps cannot sync.
+# Argo CD ignores caBundle/Secret data on purpose (ignoreDifferences) and will not fix it, so we
+# align both webhook configurations with the CA in the Secret the controller actually serves.
+fix_lbc_webhook_ca() {
+  local ca kind n cur ops i
+  ca="$(kubectl -n kube-system get secret aws-load-balancer-tls -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" || return 0
+  [[ -n "$ca" ]] || return 0
+  for kind in mutatingwebhookconfiguration validatingwebhookconfiguration; do
+    cur="$(kubectl get "$kind" aws-load-balancer-webhook -o jsonpath='{.webhooks[*].clientConfig.caBundle}' 2>/dev/null)" || continue
+    [[ -n "$cur" ]] || continue
+    n="$(wc -w <<<"$cur")"
+    [[ "$(tr ' ' '\n' <<<"$cur" | sort -u)" == "$ca" ]] && continue
+    ops="["; for ((i = 0; i < n; i++)); do
+      ops+="{\"op\":\"replace\",\"path\":\"/webhooks/$i/clientConfig/caBundle\",\"value\":\"$ca\"},"
+    done; ops="${ops%,}]"
+    kubectl patch "$kind" aws-load-balancer-webhook --type json -p "$ops" >/dev/null
+    info "aws-load-balancer-webhook ($kind): caBundle realigned with Secret aws-load-balancer-tls"
+    LBC_CA_FIXED=1
+  done
+}
+
+# Automated sync does not retry a revision whose sync already failed. After fixing a
+# cause (webhook CA, deleted secret...) start a new sync for the applications that failed.
+retry_failed_syncs() {
+  local a phase op
+  if [[ "${LBC_CA_FIXED:-0}" == 1 ]]; then
+    # In-flight syncs started while the webhook was broken either wait up to 5m per retry
+    # backoff or wait for health of objects that were never created (e.g. the Traefik
+    # Service -> Gateway never Programmed). Stop them so they restart now.
+    for a in "${PLATFORM_APPS[@]}" "${APPS[@]}"; do
+      kubectl -n argocd get applications.argoproj.io "$a" \
+        -o jsonpath='{.status.operationState.phase}/{.status.sync.status}' 2>/dev/null \
+        | grep -qx 'Running/OutOfSync' || continue
+      kubectl -n argocd patch applications.argoproj.io "$a" --type merge \
+        -p '{"status":{"operationState":{"phase":"Terminating"}}}' >/dev/null && info "$a: stuck sync terminated"
+    done
+    LBC_CA_FIXED=0
+    sleep 15
+  fi
+  for a in "${PLATFORM_APPS[@]}" "${APPS[@]}"; do
+    phase="$(kubectl -n argocd get applications.argoproj.io "$a" -o jsonpath='{.status.operationState.phase}' 2>/dev/null || true)"
+    [[ "$phase" == "Failed" || "$phase" == "Error" ]] || continue
+    # New sync operation with the application's own syncOptions (Running syncs retry by themselves)
+    op="$(kubectl -n argocd get applications.argoproj.io "$a" -o json | python3 -I -c '
+import json, sys
+app = json.load(sys.stdin)
+opts = app["spec"].get("syncPolicy", {}).get("syncOptions", [])
+print(json.dumps({"operation": {"initiatedBy": {"username": "installation.sh"},
+                                "retry": app["spec"].get("syncPolicy", {}).get("retry", {}),
+                                "sync": {"syncOptions": opts}}}))')"
+    kubectl -n argocd patch applications.argoproj.io "$a" --type merge -p "$op" >/dev/null 2>&1 \
+      && info "$a: sync re-triggered (previous sync $phase)"
+  done
+}
+
 wait_for_apps() {
   log "Waiting for ArgoCD applications to become Synced/Healthy (timeout ${WAIT_TIMEOUT}s)"
   local end=$((SECONDS + WAIT_TIMEOUT)) all line
@@ -318,6 +387,8 @@ wait_for_apps() {
     fi
     info "$line"
     (( all )) && break
+    fix_lbc_webhook_ca
+    retry_failed_syncs
     (( SECONDS > end )) && { kubectl -n argocd get applications.argoproj.io; die "timed out waiting for applications"; }
     sleep 30
   done
