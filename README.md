@@ -21,6 +21,15 @@
 ![NGINX](https://img.shields.io/badge/NGINX-1.29-009639?logo=nginx&logoColor=white)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue)
 
+<p align="center">
+  <a href="https://argo-cd.readthedocs.io/"><img src="https://raw.githubusercontent.com/argoproj/argo-cd/master/docs/assets/argo.png" alt="Argo CD logo" height="90"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://kubernetes.io/"><img src="https://raw.githubusercontent.com/kubernetes/kubernetes/master/logo/logo.png" alt="Kubernetes logo" height="90"></a>
+</p>
+<p align="center">
+  <sub><b>Argo CD</b>: GitOps continuous delivery &nbsp;·&nbsp; <b>Kubernetes</b>: container orchestration</sub>
+</p>
+
 </div>
 
 ---
