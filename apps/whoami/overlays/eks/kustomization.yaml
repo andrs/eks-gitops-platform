@@ -1,0 +1,18 @@
+# whoami - Amazon EKS overlay
+#  - ALB Ingress (AWS Load Balancer Controller)
+#  - Linux node scheduling + spread across AZs
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: whoami
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - pdb.yaml
+
+patches:
+  - path: deployment-eks-patch.yaml
+    target:
+      kind: Deployment
+      name: whoami

@@ -1,4 +1,4 @@
-# AppProject for the demo workloads (httpd-demo, pacman, guestbook).
+# AppProject for the demo workloads (httpd-demo, pacman, guestbook, whoami).
 # Restricted to the demo namespaces and to Namespace as the only cluster-scoped kind.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -20,6 +20,8 @@ spec:
       namespace: pacman
     - server: https://kubernetes.default.svc
       namespace: guestbook
+    - server: https://kubernetes.default.svc
+      namespace: whoami
   clusterResourceWhitelist:
     - group: ''
       kind: Namespace

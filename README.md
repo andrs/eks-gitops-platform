@@ -32,7 +32,7 @@ This repository is a GitOps port of the OpenShift
 `Application` brings up the whole stack from Git:
 
 - **Platform add-ons:** AWS Load Balancer Controller, External Secrets Operator, Amazon EBS CSI driver, a `gp3` StorageClass and an AWS Secrets Manager `ClusterSecretStore`.
-- **Demo workloads:** `httpd-demo`, `pacman` (with MongoDB) and `guestbook` (with Redis).
+- **Demo workloads:** `httpd-demo`, `pacman` (with MongoDB), `guestbook` (with Redis) and `whoami` (echoes the HTTP request).
 
 Two deployment targets share the same manifests through Kustomize overlays:
 
@@ -299,7 +299,7 @@ flowchart LR
 ./installation.sh status
 # or directly: one gateway NLB, one path per app
 GW=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
-for app in httpd-demo pacman guestbook; do echo "$app: http://$GW/$app/"; done
+for app in httpd-demo pacman guestbook whoami; do echo "$app: http://$GW/$app/"; done
 kubectl get gateway -A && kubectl get httproute -A
 ```
 
@@ -347,7 +347,7 @@ against every public endpoint and its "consumer" checks the responses:
 """Smoke-test the demo apps. Usage: python3 smoke_test.py"""
 import json, subprocess, sys, time, urllib.request
 
-APPS = ["httpd-demo", "pacman", "guestbook"]
+APPS = ["httpd-demo", "pacman", "guestbook", "whoami"]
 
 def gateway_hostname() -> str:
     """Hostname of the single NLB in front of the Gateway API gateway."""

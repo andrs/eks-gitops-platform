@@ -44,7 +44,7 @@ ALB_POLICY="${CLUSTER_NAME}-AWSLoadBalancerControllerIAMPolicy"
 ESO_POLICY="${CLUSTER_NAME}-ExternalSecretsIAMPolicy"
 APP_SECRET="eks-gitops-app/pacman/mongodb"
 SG_RULE_MARK="eks-gitops-app installation"
-APPS=(httpd-demo pacman guestbook)
+APPS=(httpd-demo pacman guestbook whoami)
 # Reverse dependency order: traefik (owns the NLB) before the LB controller,
 # eks-cluster-config (StorageClass, ClusterSecretStore) before EBS CSI / ESO.
 PLATFORM_APPS=(traefik eks-cluster-config external-secrets aws-ebs-csi-driver aws-load-balancer-controller gateway-api-crds)
