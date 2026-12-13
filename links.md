@@ -10,6 +10,7 @@
 | 🌐 httpd-demo | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/httpd-demo/ | nginx web server |
 | 👾 pacman | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/pacman/ | Game; scores stored in MongoDB |
 | 📒 guestbook | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/guestbook/ | Frontend + Redis |
+| 🪪 whoami | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/whoami/ | Echoes the request (headers, client IP) |
 
 ### API endpoints
 
@@ -71,7 +72,7 @@ kubectl -n argocd port-forward svc/argocd-server 8080:443
 
 ```bash
 GW=k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com
-for app in httpd-demo pacman guestbook; do
+for app in httpd-demo pacman guestbook whoami; do
   echo "$app: $(curl -s -o /dev/null -w '%{http_code}' http://$GW/$app/)"
 done
 ```

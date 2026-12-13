@@ -1,0 +1,33 @@
+# whoami - self-managed Kubernetes (kubeadm) on EC2, VPC vpc-0b3ae8c11f347fef6
+# Inherits the AWS overlay (gp3 EBS, ExternalSecrets, scheduling, PDB) and replaces the
+# ALB Ingress with a Gateway API HTTPRoute on the shared Gateway traefik/public-gateway,
+# which is exposed by a single internet-facing NLB:
+#   http://<nlb-hostname>/whoami/  ->  Service whoami:8080  (prefix rewritten to /)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: whoami
+
+resources:
+  - ../eks
+  - httproute.yaml
+
+patches:
+  # The ALB Ingress is replaced by the HTTPRoute
+  - target:
+      kind: Ingress
+      name: whoami
+    patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: whoami
+  # Allows this namespace to attach routes to traefik/public-gateway (listener namespacePolicy)
+  - target:
+      kind: Namespace
+      name: whoami
+    patch: |-
+      - op: add
+        path: /metadata/labels/gateway-access
+        value: public

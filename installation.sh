@@ -49,7 +49,7 @@ ESO_POLICY="${CLUSTER_NAME}-ExternalSecretsIAMPolicy"
 EBS_POLICY_ARN="arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
 APP_SECRET="eks-gitops-app/pacman/mongodb"
 CREATED_TAG="created-by=eks-gitops-app-installation"
-APPS=(httpd-demo pacman guestbook)
+APPS=(httpd-demo pacman guestbook whoami)
 PLATFORM_APPS=(gateway-api-crds aws-load-balancer-controller external-secrets aws-ebs-csi-driver traefik eks-cluster-config)
 GATEWAY_NS=traefik
 GATEWAY_SVC=traefik

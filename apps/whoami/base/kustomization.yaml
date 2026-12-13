@@ -1,0 +1,18 @@
+# whoami - cloud-agnostic base (Namespace, ServiceAccount, Deployment, Service)
+# traefik/whoami answers every request with the request it received (headers, client IP,
+# path), which makes the NLB -> Traefik -> HTTPRoute -> Service chain visible.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: whoami
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: demo-apps
+    includeSelectors: false
