@@ -25,9 +25,11 @@
   <a href="https://argo-cd.readthedocs.io/"><img src="https://raw.githubusercontent.com/argoproj/argo-cd/master/docs/assets/argo.png" alt="Argo CD logo" height="90"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
   <a href="https://kubernetes.io/"><img src="https://raw.githubusercontent.com/kubernetes/kubernetes/master/logo/logo.png" alt="Kubernetes logo" height="90"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://traefik.io/"><img src="https://raw.githubusercontent.com/traefik/traefik/master/docs/content/assets/img/traefik.logo.png" alt="Traefik logo" height="90"></a>
 </p>
 <p align="center">
-  <sub><b>Argo CD</b>: GitOps continuous delivery &nbsp;·&nbsp; <b>Kubernetes</b>: container orchestration</sub>
+  <sub><b>Argo CD</b>: GitOps continuous delivery &nbsp;·&nbsp; <b>Kubernetes</b>: container orchestration &nbsp;·&nbsp; <b>Traefik</b>: Gateway API implementation and ingress proxy</sub>
 </p>
 
 </div>
