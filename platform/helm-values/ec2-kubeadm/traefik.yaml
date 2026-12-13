@@ -1,0 +1,73 @@
+# Helm values for traefik/traefik (chart 43.2.0, Traefik v3.8.1) - Gateway API mode.
+#
+# Internet -> ONE NLB (AWS Load Balancer Controller, public subnet) -> Traefik (Service :80
+# -> entrypoint "web" :8000) -> Gateway "public-gateway" listener "web" -> HTTPRoutes
+# (one per app, path-based) -> app Services.
+
+deployment:
+  replicas: 2
+
+# Gateway API provider only (no Ingress / IngressRoute handling)
+providers:
+  kubernetesGateway:
+    enabled: true
+  kubernetesIngress:
+    enabled: false
+  kubernetesCRD:
+    enabled: false
+
+gatewayClass:
+  enabled: true
+  name: traefik
+
+gateway:
+  enabled: true
+  name: public-gateway
+  listeners:
+    web:
+      port: 8000
+      protocol: HTTP
+      # Only namespaces labelled gateway-access=public may attach HTTPRoutes
+      namespacePolicy:
+        from: Selector
+        selector:
+          matchLabels:
+            gateway-access: public
+
+ingressRoute:
+  dashboard:
+    enabled: false
+
+ports:
+  web:
+    port: 8000
+    exposedPort: 80
+  websecure:
+    expose:
+      default: false
+
+service:
+  enabled: true
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: external
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
+    service.beta.kubernetes.io/aws-load-balancer-subnets: subnet-02317cc49500f6b41
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: app=traefik-gateway,project=eks-gitops-app
+  spec:
+    type: LoadBalancer
+    loadBalancerClass: service.k8s.aws/nlb
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector:
+  kubernetes.io/os: linux
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

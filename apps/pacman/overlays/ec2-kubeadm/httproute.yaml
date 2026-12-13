@@ -1,0 +1,42 @@
+# Routes incoming requests for /pacman on the shared Gateway to the pacman Service.
+#   GET /pacman          -> 301 /pacman/   (relative asset URLs need the trailing slash)
+#   GET /pacman/<path>   -> pacman:8080/<path>
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pacman
+  labels:
+    app: pacman
+    app.kubernetes.io/name: pacman
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+      namespace: traefik
+      sectionName: web
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /pacman
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /pacman/
+            statusCode: 301
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /pacman/
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: pacman
+          port: 8080

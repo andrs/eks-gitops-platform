@@ -50,7 +50,9 @@ EBS_POLICY_ARN="arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
 APP_SECRET="eks-gitops-app/pacman/mongodb"
 CREATED_TAG="created-by=eks-gitops-app-installation"
 APPS=(httpd-demo pacman guestbook)
-PLATFORM_APPS=(aws-load-balancer-controller external-secrets aws-ebs-csi-driver eks-cluster-config)
+PLATFORM_APPS=(gateway-api-crds aws-load-balancer-controller external-secrets aws-ebs-csi-driver traefik eks-cluster-config)
+GATEWAY_NS=traefik
+GATEWAY_SVC=traefik
 
 export AWS_DEFAULT_REGION="$AWS_REGION" AWS_REGION
 export AWS_PAGER=""
@@ -321,27 +323,31 @@ wait_for_apps() {
   done
 }
 
+gateway_host() { kubectl -n "$GATEWAY_NS" get service "$GATEWAY_SVC" \
+  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true; }
+
+# One NLB (Traefik Gateway) for all apps; each app is routed by path: http://<nlb>/<app>/
 print_urls() {
-  log "Application URLs"
-  local end=$((SECONDS + 600))
+  log "Application URLs (Gateway API: one NLB, path-based HTTPRoutes)"
+  local end=$((SECONDS + 600)) host=""
+  until [[ -n "$host" ]] || (( SECONDS > end )); do
+    host="$(gateway_host)"; [[ -n "$host" ]] || sleep 10
+  done
+  [[ -n "$host" ]] || { warn "gateway NLB hostname not assigned yet"; return; }
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    printf '### Deployed %s\n\n| App | URL | HTTP |\n|---|---|---|\n' "${EXPECTED_REVISION:-$GIT_REVISION}" >> "$GITHUB_STEP_SUMMARY"
+    printf '### Deployed %s\n\nGateway NLB: `%s`\n\n| App | URL | HTTP |\n|---|---|---|\n' \
+      "${EXPECTED_REVISION:-$GIT_REVISION}" "$host" >> "$GITHUB_STEP_SUMMARY"
   fi
+  info "gateway NLB: $host"
   for app in "${APPS[@]}"; do
-    local host=""
-    until [[ -n "$host" ]] || (( SECONDS > end )); do
-      host="$(kubectl -n "$app" get service "$app-public" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
-      [[ -n "$host" ]] || sleep 10
-    done
-    [[ -n "$host" ]] || { warn "$app: NLB hostname not assigned yet"; continue; }
-    local code="000"
+    local url="http://$host/$app/" code="000"
     until [[ "$code" =~ ^[23] ]] || (( SECONDS > end )); do
-      code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://$host/" || true)"
+      code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url" || true)"
       [[ "$code" =~ ^[23] ]] || sleep 15
     done
-    printf '    %-11s http://%s   (HTTP %s)\n' "$app" "$host" "$code"
+    printf '    %-11s %s   (HTTP %s)\n' "$app" "$url" "$code"
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-      printf '| %s | http://%s | %s |\n' "$app" "$host" "$code" >> "$GITHUB_STEP_SUMMARY"
+      printf '| %s | %s | %s |\n' "$app" "$url" "$code" >> "$GITHUB_STEP_SUMMARY"
     fi
   done
   info ""
@@ -351,26 +357,30 @@ print_urls() {
 
 status() {
   kubectl -n argocd get applications.argoproj.io 2>/dev/null || echo "ArgoCD not installed"
-  for app in "${APPS[@]}"; do
-    printf '%-11s %s\n' "$app" "$(kubectl -n "$app" get service "$app-public" -o jsonpath='http://{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || echo '-')"
-  done
+  local host; host="$(gateway_host)"
+  echo "gateway NLB: ${host:--}"
+  kubectl get httproutes.gateway.networking.k8s.io -A 2>/dev/null || true
+  for app in "${APPS[@]}"; do printf '%-11s http://%s/%s/\n' "$app" "${host:--}" "$app"; done
 }
 
 # ---------------------------------------------------------------------------
 uninstall() {
   preflight
   discover_nodes
-  log "Removing ArgoCD applications (NLBs, EBS volumes and Secrets are deleted by their controllers)"
+  log "Removing ArgoCD applications (gateway NLB, EBS volumes and Secrets are deleted by their controllers)"
   if kubectl get ns argocd >/dev/null 2>&1; then
     kubectl -n argocd delete application demo-apps-root --ignore-not-found --wait=false
     # Workloads first (controllers must still be running to delete NLBs / EBS volumes)
     kubectl -n argocd delete applicationset demo-apps --ignore-not-found --wait=false || true
     for app in "${APPS[@]}"; do kubectl -n argocd delete application "$app" --ignore-not-found --timeout=600s || true; done
     for app in "${APPS[@]}"; do kubectl delete ns "$app" --ignore-not-found --timeout=600s || true; done
-    for app in "${PLATFORM_APPS[@]}"; do kubectl -n argocd delete application "$app" --ignore-not-found --timeout=600s || true; done
+    # Reverse order: traefik (owns the NLB) is removed before the AWS LB controller that deletes it
+    for ((i=${#PLATFORM_APPS[@]}-1; i>=0; i--)); do
+      kubectl -n argocd delete application "${PLATFORM_APPS[$i]}" --ignore-not-found --timeout=600s || true
+    done
     kubectl delete -n argocd --ignore-not-found \
       -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml" >/dev/null || true
-    kubectl delete ns argocd external-secrets --ignore-not-found --timeout=300s || true
+    kubectl delete ns argocd external-secrets traefik --ignore-not-found --timeout=300s || true
   fi
 
   log "Removing AWS resources created by installation.sh"

@@ -1,0 +1,45 @@
+# Traefik as the Gateway API implementation. Creates GatewayClass "traefik" and the shared
+# Gateway "public-gateway" (namespace traefik), exposed by ONE internet-facing NLB.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: traefik
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-8"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  sources:
+    - repoURL: https://traefik.github.io/charts
+      chart: traefik
+      targetRevision: 43.2.0
+      helm:
+        releaseName: traefik
+        valueFiles:
+          - $values/platform/helm-values/ec2-kubeadm/traefik.yaml
+    - repoURL: https://github.com/andrs/eks-gitops-platform.git
+      targetRevision: eks-gitops-app
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: traefik
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      # Gateway/GatewayClass CRDs come from the gateway-api-crds Application
+      - SkipDryRunOnMissingResource=true
+    managedNamespaceMetadata:
+      labels:
+        gateway-access: public
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

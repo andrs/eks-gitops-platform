@@ -2,7 +2,8 @@
 # Reuses the EKS layout in argocd/ and swaps in the parts EKS normally provides:
 #  - EBS CSI driver installed by ArgoCD (EKS: managed add-on)
 #  - Helm values without IRSA (credentials from the EC2 instance profile)
-#  - workloads rendered from apps/*/overlays/ec2-kubeadm (HTTP ALB, instance targets)
+#  - Gateway API (CRDs v1.7.0 + Traefik) behind ONE NLB; apps attach HTTPRoutes
+#  - workloads rendered from apps/*/overlays/ec2-kubeadm
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -11,6 +12,8 @@ namespace: argocd
 resources:
   - ../../argocd
   - aws-ebs-csi-driver.yaml
+  - gateway-api-crds.yaml
+  - traefik.yaml
 
 patches:
   - target:
@@ -20,6 +23,14 @@ patches:
       - op: add
         path: /spec/sourceRepos/-
         value: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+      - op: add
+        path: /spec/sourceRepos/-
+        value: https://traefik.github.io/charts
+      - op: add
+        path: /spec/destinations/-
+        value:
+          server: https://kubernetes.default.svc
+          namespace: traefik
   - target:
       kind: Application
       name: aws-load-balancer-controller

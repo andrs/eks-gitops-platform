@@ -1,8 +1,8 @@
 # pacman - self-managed Kubernetes (kubeadm) on EC2, VPC vpc-0b3ae8c11f347fef6
-# Inherits the EKS overlay (gp3 EBS, ExternalSecrets, scheduling, PDB) and changes exposure:
-# only ONE public subnet is available (subnet-02317cc49500f6b41, eu-west-1a) and an ALB
-# needs two AZs, so the app is published through an internet-facing NLB created by the
-# AWS Load Balancer Controller (Service type LoadBalancer, instance targets via NodePort).
+# Inherits the AWS overlay (gp3 EBS, ExternalSecrets, scheduling, PDB) and replaces the
+# ALB Ingress with a Gateway API HTTPRoute on the shared Gateway traefik/public-gateway,
+# which is exposed by a single internet-facing NLB:
+#   http://<nlb-hostname>/pacman/  ->  Service pacman:8080  (prefix rewritten to /)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -10,10 +10,10 @@ namespace: pacman
 
 resources:
   - ../eks
-  - service-public.yaml
+  - httproute.yaml
 
 patches:
-  # The ALB Ingress cannot be provisioned with a single-AZ subnet
+  # The ALB Ingress is replaced by the HTTPRoute
   - target:
       kind: Ingress
       name: pacman
@@ -23,3 +23,11 @@ patches:
       kind: Ingress
       metadata:
         name: pacman
+  # Allows this namespace to attach routes to traefik/public-gateway (listener namespacePolicy)
+  - target:
+      kind: Namespace
+      name: pacman
+    patch: |-
+      - op: add
+        path: /metadata/labels/gateway-access
+        value: public

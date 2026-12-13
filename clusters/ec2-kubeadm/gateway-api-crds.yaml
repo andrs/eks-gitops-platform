@@ -1,0 +1,33 @@
+# Gateway API CRDs (GatewayClass, Gateway, HTTPRoute, ...). Must exist before Traefik
+# creates its GatewayClass/Gateway and before the apps' HTTPRoutes are applied.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gateway-api-crds
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/andrs/eks-gitops-platform.git
+    targetRevision: eks-gitops-app
+    path: platform/gateway-api
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      # CRDs are never pruned automatically (deleting them deletes every Gateway/HTTPRoute)
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

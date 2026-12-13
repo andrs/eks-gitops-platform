@@ -53,6 +53,7 @@ jobs:
           helm repo add eks https://aws.github.io/eks-charts
           helm repo add external-secrets https://charts.external-secrets.io
           helm repo add aws-ebs-csi-driver https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+          helm repo add traefik https://traefik.github.io/charts
           helm repo update
           for v in platform/helm-values/aws-load-balancer-controller.yaml platform/helm-values/ec2-kubeadm/aws-load-balancer-controller.yaml; do
             helm template aws-load-balancer-controller eks/aws-load-balancer-controller --version 3.7.1 -n kube-system -f "$v" > /dev/null && echo "OK $v"
@@ -62,6 +63,8 @@ jobs:
           done
           helm template aws-ebs-csi-driver aws-ebs-csi-driver/aws-ebs-csi-driver --version 2.70.0 -n kube-system \
             -f platform/helm-values/ec2-kubeadm/aws-ebs-csi-driver.yaml > /dev/null && echo "OK aws-ebs-csi-driver"
+          helm template traefik traefik/traefik --version 43.2.0 -n traefik \
+            -f platform/helm-values/ec2-kubeadm/traefik.yaml > /dev/null && echo "OK traefik"
 
       - name: Shell syntax
         run: |

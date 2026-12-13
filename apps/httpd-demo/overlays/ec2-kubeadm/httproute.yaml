@@ -1,0 +1,42 @@
+# Routes incoming requests for /httpd-demo on the shared Gateway to the httpd-demo Service.
+#   GET /httpd-demo          -> 301 /httpd-demo/   (relative asset URLs need the trailing slash)
+#   GET /httpd-demo/<path>   -> httpd-demo:8080/<path>
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: httpd-demo
+  labels:
+    app: httpd-demo
+    app.kubernetes.io/name: httpd-demo
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+      namespace: traefik
+      sectionName: web
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /httpd-demo
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /httpd-demo/
+            statusCode: 301
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /httpd-demo/
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: httpd-demo
+          port: 8080

@@ -1,0 +1,8 @@
+# Gateway API v1.7.0 - standard channel CRDs (vendored from
+# https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml).
+# Version matches the one Traefik v3.8.1 is built against.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - standard-install-v1.7.0.yaml
