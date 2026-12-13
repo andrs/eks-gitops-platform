@@ -1,0 +1,16 @@
+# HTTPD Demo - cloud-agnostic base (Namespace, ServiceAccount, Deployment, Service)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: httpd-demo
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: demo-apps
+    includeSelectors: false

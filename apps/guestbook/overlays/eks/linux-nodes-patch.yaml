@@ -1,0 +1,5 @@
+# Applied to every Deployment: schedule on Linux nodes only (EC2 or Fargate)
+- op: add
+  path: /spec/template/spec/nodeSelector
+  value:
+    kubernetes.io/os: linux

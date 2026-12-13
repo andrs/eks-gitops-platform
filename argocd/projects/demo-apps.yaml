@@ -1,0 +1,32 @@
+# AppProject for the demo workloads (httpd-demo, pacman, guestbook).
+# Restricted to the demo namespaces and to Namespace as the only cluster-scoped kind.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: demo-apps
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: "Demo applications deployed to EKS via App of Apps / ApplicationSet"
+  sourceRepos:
+    - https://github.com/rich-p-ai/argo-apps-demo.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: httpd-demo
+    - server: https://kubernetes.default.svc
+      namespace: pacman
+    - server: https://kubernetes.default.svc
+      namespace: guestbook
+  clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  # Notifications for sync status
+  # annotations:
+  #   notifications.argoproj.io/subscribe.on-sync-failed.slack: demo-apps
+  #   notifications.argoproj.io/subscribe.on-health-degraded.slack: demo-apps

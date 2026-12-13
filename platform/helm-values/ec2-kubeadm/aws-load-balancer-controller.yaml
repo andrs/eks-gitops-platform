@@ -1,0 +1,26 @@
+# AWS Load Balancer Controller on a self-managed (kubeadm) cluster running on EC2.
+# - No IRSA (no EKS OIDC issuer): credentials come from the EC2 instance profile
+#   created by installation.sh (IMDS hop limit 2 lets pods reach it).
+# - region / vpcId are discovered from the EC2 instance metadata service.
+# - Pod IPs (Cilium overlay) are not VPC-routable -> "instance" targets via NodePort.
+clusterName: ec2-kubeadm
+replicaCount: 1
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+createIngressClassResource: true
+ingressClass: alb
+ingressClassConfig:
+  default: false
+defaultTargetType: instance
+defaultTags:
+  managed-by: argocd
+  gitops-repo: argo-apps-demo
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+nodeSelector:
+  kubernetes.io/os: linux

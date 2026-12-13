@@ -1,0 +1,21 @@
+# Pacman - cloud-agnostic base
+# Requires Secret "pacman-mongodb" (provided by the ExternalSecret in overlays/eks).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: pacman
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - mongodb-init-configmap.yaml
+  - mongodb-pvc.yaml
+  - mongodb-deployment.yaml
+  - mongodb-service.yaml
+  - pacman-deployment.yaml
+  - pacman-service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: pacman-app
+    includeSelectors: false

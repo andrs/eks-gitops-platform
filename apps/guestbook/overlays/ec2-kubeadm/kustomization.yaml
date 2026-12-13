@@ -1,0 +1,25 @@
+# guestbook - self-managed Kubernetes (kubeadm) on EC2, VPC vpc-0b3ae8c11f347fef6
+# Inherits the EKS overlay (gp3 EBS, ExternalSecrets, scheduling, PDB) and changes exposure:
+# only ONE public subnet is available (subnet-02317cc49500f6b41, eu-west-1a) and an ALB
+# needs two AZs, so the app is published through an internet-facing NLB created by the
+# AWS Load Balancer Controller (Service type LoadBalancer, instance targets via NodePort).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: guestbook
+
+resources:
+  - ../eks
+  - service-public.yaml
+
+patches:
+  # The ALB Ingress cannot be provisioned with a single-AZ subnet
+  - target:
+      kind: Ingress
+      name: guestbook
+    patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: guestbook

@@ -1,0 +1,17 @@
+# Amazon EBS CSI driver (on EKS this is the managed add-on; here it is installed by ArgoCD).
+# Credentials from the EC2 instance profile (AmazonEBSCSIDriverPolicy), region from IMDS.
+# The gp3 StorageClass is defined in platform/cluster-config, so none is created here.
+controller:
+  replicaCount: 1
+  k8sTagClusterId: ec2-kubeadm
+  extraVolumeTags:
+    project: eks-gitops-app
+  resources:
+    requests:
+      cpu: 10m
+      memory: 40Mi
+    limits:
+      memory: 256Mi
+node:
+  tolerateAllTaints: true
+storageClasses: []

@@ -1,0 +1,29 @@
+# Pacman - Amazon EKS overlay
+#  - ALB Ingress replaces the OpenShift Route
+#  - MongoDB data on an EBS gp3 volume (EBS CSI driver)
+#  - MongoDB credentials from AWS Secrets Manager via External Secrets Operator
+#    (replaces the previously hard-coded "pacman"/"pacman" credentials)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: pacman
+
+resources:
+  - ../../base
+  - externalsecret-mongodb.yaml
+  - ingress.yaml
+  - pdb.yaml
+
+patches:
+  - path: mongodb-pvc-gp3-patch.yaml
+    target:
+      kind: PersistentVolumeClaim
+      name: mongo-storage
+  - path: mongodb-scheduling-patch.yaml
+    target:
+      kind: Deployment
+      name: mongo
+  - path: pacman-scheduling-patch.yaml
+    target:
+      kind: Deployment
+      name: pacman

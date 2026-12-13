@@ -1,0 +1,55 @@
+# Helm values for eks/aws-load-balancer-controller (chart 3.7.1)
+# Placeholders (replace with scripts/configure-eks.sh):
+#   eks-gitops-demo        -> EKS cluster name
+#   us-east-1              -> AWS region
+#   vpc-0123456789abcdef0  -> VPC ID of the EKS cluster
+#   111122223333           -> AWS account ID
+
+clusterName: eks-gitops-demo
+region: us-east-1
+# Set explicitly so the controller does not depend on IMDS (IMDSv2 hop limit / Fargate)
+vpcId: vpc-0123456789abcdef0
+
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+  annotations:
+    # IRSA role with the AWS Load Balancer Controller IAM policy attached
+    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/eks-gitops-demo-aws-load-balancer-controller
+
+# Creates IngressClass "alb" used by all workload Ingresses
+createIngressClassResource: true
+ingressClass: alb
+ingressClassConfig:
+  default: false
+
+# "ip" targets work on both EC2 managed node groups and Fargate (requires Amazon VPC CNI)
+defaultTargetType: ip
+
+# Tags applied to every AWS resource the controller creates
+defaultTags:
+  managed-by: argocd
+  gitops-repo: argo-apps-demo
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector:
+  kubernetes.io/os: linux
+
+podDisruptionBudget:
+  maxUnavailable: 1
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: aws-load-balancer-controller

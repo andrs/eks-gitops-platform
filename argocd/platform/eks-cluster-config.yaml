@@ -1,0 +1,33 @@
+# Cluster-level EKS configuration: gp3 StorageClass (EBS CSI) and the
+# AWS Secrets Manager ClusterSecretStore. Synced after the add-on CRDs exist.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: eks-cluster-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+    targetRevision: eks-gitops-app
+    path: platform/cluster-config
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-secrets
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # ClusterSecretStore CRD is installed by the external-secrets Application
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

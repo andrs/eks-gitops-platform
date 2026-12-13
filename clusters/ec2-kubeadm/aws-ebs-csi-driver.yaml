@@ -1,0 +1,38 @@
+# Amazon EBS CSI driver for the self-managed EC2 cluster (EKS uses the managed add-on instead).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-ebs-csi-driver
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  sources:
+    - repoURL: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+      chart: aws-ebs-csi-driver
+      targetRevision: 2.70.0
+      helm:
+        releaseName: aws-ebs-csi-driver
+        valueFiles:
+          - $values/platform/helm-values/ec2-kubeadm/aws-ebs-csi-driver.yaml
+    - repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+      targetRevision: eks-gitops-app
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

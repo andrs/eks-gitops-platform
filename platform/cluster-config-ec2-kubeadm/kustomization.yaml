@@ -1,0 +1,16 @@
+# Cluster config for the self-managed EC2 cluster in eu-west-1:
+# same gp3 StorageClass, ClusterSecretStore pointed at eu-west-1.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../cluster-config
+
+patches:
+  - target:
+      kind: ClusterSecretStore
+      name: aws-secrets-manager
+    patch: |-
+      - op: replace
+        path: /spec/provider/aws/region
+        value: eu-west-1

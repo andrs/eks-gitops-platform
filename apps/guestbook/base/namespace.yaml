@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: guestbook
+  labels:
+    app.kubernetes.io/name: guestbook
+    # gb-redis-follower image runs as root -> baseline enforced, restricted warned
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    description: "Guestbook Demo Application - Classic K8s demo for ArgoCD"

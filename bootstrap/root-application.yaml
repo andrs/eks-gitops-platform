@@ -1,0 +1,35 @@
+# Root "App of Apps" Application.
+# Apply ONCE into the ArgoCD instance running inside the EKS cluster:
+#   kubectl apply -n argocd -f bootstrap/root-application.yaml
+# Everything else (projects, platform add-ons, demo workloads) is then managed by ArgoCD from Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-apps-root
+  namespace: argocd
+  labels:
+    app-of-apps: demo-apps
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+    targetRevision: eks-gitops-app
+    path: argocd
+  destination:
+    # In-cluster ArgoCD on the target EKS cluster
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

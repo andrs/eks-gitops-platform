@@ -1,0 +1,20 @@
+# Guestbook - cloud-agnostic base
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: guestbook
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - redis-leader-deployment.yaml
+  - redis-leader-service.yaml
+  - redis-follower-deployment.yaml
+  - redis-follower-service.yaml
+  - guestbook-deployment.yaml
+  - guestbook-service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: guestbook-app
+    includeSelectors: false

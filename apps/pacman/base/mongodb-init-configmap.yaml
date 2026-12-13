@@ -1,0 +1,22 @@
+# First-start init script for the official mongo image: creates the application
+# user (from Secret pacman-mongodb) with readWrite on the pacman database.
+# Runs only when /data/db is empty. "${mongo[@]}" and _js_escape are provided
+# by the image's docker-entrypoint.sh (already authenticated as root).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mongo-init
+  labels:
+    app: mongo
+    app.kubernetes.io/name: mongodb
+data:
+  01-create-app-user.sh: |
+    #!/bin/bash
+    set -e
+    "${mongo[@]}" "$MONGO_INITDB_DATABASE" <<EOJS
+    db.createUser({
+      user: $(_js_escape "$MONGO_APP_USER"),
+      pwd: $(_js_escape "$MONGO_APP_PASSWORD"),
+      roles: [{ role: "readWrite", db: $(_js_escape "$MONGO_INITDB_DATABASE") }]
+    });
+    EOJS

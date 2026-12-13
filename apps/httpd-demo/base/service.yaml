@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: httpd-demo
+  labels:
+    app: httpd-demo
+    app.kubernetes.io/name: httpd-demo
+spec:
+  type: ClusterIP
+  selector:
+    app: httpd-demo
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

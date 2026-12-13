@@ -1,0 +1,32 @@
+# Root "App of Apps" Application for the self-managed kubeadm cluster on EC2.
+# Applied by installation.sh:  kubectl apply -n argocd -f bootstrap/root-application-ec2-kubeadm.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-apps-root
+  namespace: argocd
+  labels:
+    app-of-apps: demo-apps
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+    targetRevision: eks-gitops-app
+    path: clusters/ec2-kubeadm
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

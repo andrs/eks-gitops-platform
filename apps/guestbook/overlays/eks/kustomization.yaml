@@ -1,0 +1,33 @@
+# Guestbook - Amazon EKS overlay
+#  - ALB Ingress replaces the OpenShift Route
+#  - Architecture-aware scheduling (redis-follower image is amd64-only)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: guestbook
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - pdb.yaml
+
+patches:
+  # All Deployments: Linux nodes only
+  - path: linux-nodes-patch.yaml
+    target:
+      kind: Deployment
+  # Multi-arch images (EC2 amd64/Graviton arm64 or Fargate)
+  - path: multiarch-patch.yaml
+    target:
+      kind: Deployment
+      name: guestbook|redis-leader
+  # gcr.io/google_samples/gb-redis-follower:v2 only ships linux/amd64
+  - path: amd64-only-patch.yaml
+    target:
+      kind: Deployment
+      name: redis-follower
+  # Frontend: spread across AZs / nodes
+  - path: frontend-spread-patch.yaml
+    target:
+      kind: Deployment
+      name: guestbook

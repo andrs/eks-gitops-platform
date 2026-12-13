@@ -1,0 +1,23 @@
+# App of Apps root for the EKS cluster.
+# Rendered by the "demo-apps-root" Application (bootstrap/root-application.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: argocd
+
+resources:
+  # AppProjects (sync-wave -20)
+  - projects/platform.yaml
+  - projects/demo-apps.yaml
+  # EKS platform add-ons (sync-waves -10 .. -5)
+  - platform/aws-load-balancer-controller.yaml
+  - platform/external-secrets.yaml
+  - platform/eks-cluster-config.yaml
+  # Demo workloads (sync-wave 10)
+  - workloads/demo-apps-applicationset.yaml
+
+labels:
+  - pairs:
+      app-of-apps: demo-apps
+      app.kubernetes.io/managed-by: argocd
+    includeSelectors: false

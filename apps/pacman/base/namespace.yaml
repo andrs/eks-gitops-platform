@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pacman
+  labels:
+    app.kubernetes.io/name: pacman
+    # pacman and mongo images start as root -> baseline enforced, restricted warned
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    description: "Pacman Demo Application - Classic arcade game for ArgoCD demo"

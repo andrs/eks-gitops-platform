@@ -1,0 +1,7 @@
+# EBS gp3 volume (StorageClass defined in platform/cluster-config/storageclass-gp3.yaml)
+- op: add
+  path: /spec/storageClassName
+  value: gp3
+- op: replace
+  path: /spec/resources/requests/storage
+  value: 5Gi

@@ -1,0 +1,57 @@
+# ApplicationSet generating one ArgoCD Application per demo app.
+# Every directory matching apps/*/overlays/eks becomes an Application named after the app
+# and is deployed into the namespace of the same name on the in-cluster EKS API server.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: demo-apps
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+        revision: eks-gitops-app
+        directories:
+          - path: apps/*/overlays/eks
+  template:
+    metadata:
+      name: '{{ index .path.segments 1 }}'
+      labels:
+        app: '{{ index .path.segments 1 }}'
+        app-of-apps: demo-apps
+        cluster: eks
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: demo-apps
+      source:
+        repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+        targetRevision: eks-gitops-app
+        path: '{{ .path.path }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ index .path.segments 1 }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - Validate=true
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - PruneLast=true
+          - RespectIgnoreDifferences=true
+          - ApplyOutOfSyncOnly=true
+          # ExternalSecret CRD may not exist yet on first sync
+          - SkipDryRunOnMissingResource=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 5m

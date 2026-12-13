@@ -1,0 +1,53 @@
+# App of Apps for the self-managed Kubernetes (kubeadm) cluster on EC2 in eu-west-1.
+# Reuses the EKS layout in argocd/ and swaps in the parts EKS normally provides:
+#  - EBS CSI driver installed by ArgoCD (EKS: managed add-on)
+#  - Helm values without IRSA (credentials from the EC2 instance profile)
+#  - workloads rendered from apps/*/overlays/ec2-kubeadm (HTTP ALB, instance targets)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: argocd
+
+resources:
+  - ../../argocd
+  - aws-ebs-csi-driver.yaml
+
+patches:
+  - target:
+      kind: AppProject
+      name: platform
+    patch: |-
+      - op: add
+        path: /spec/sourceRepos/-
+        value: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+  - target:
+      kind: Application
+      name: aws-load-balancer-controller
+    patch: |-
+      - op: replace
+        path: /spec/sources/0/helm/valueFiles/0
+        value: $values/platform/helm-values/ec2-kubeadm/aws-load-balancer-controller.yaml
+  - target:
+      kind: Application
+      name: external-secrets
+    patch: |-
+      - op: replace
+        path: /spec/sources/0/helm/valueFiles/0
+        value: $values/platform/helm-values/ec2-kubeadm/external-secrets.yaml
+  - target:
+      kind: Application
+      name: eks-cluster-config
+    patch: |-
+      - op: replace
+        path: /spec/source/path
+        value: platform/cluster-config-ec2-kubeadm
+  - target:
+      kind: ApplicationSet
+      name: demo-apps
+    patch: |-
+      - op: replace
+        path: /spec/generators/0/git/directories/0/path
+        value: apps/*/overlays/ec2-kubeadm
+      - op: replace
+        path: /spec/template/metadata/labels/cluster
+        value: ec2-kubeadm

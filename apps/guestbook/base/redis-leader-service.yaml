@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-leader
+  labels:
+    app: redis
+    role: leader
+    app.kubernetes.io/name: redis-leader
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  selector:
+    app: redis
+    role: leader
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

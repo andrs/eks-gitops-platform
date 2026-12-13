@@ -1,0 +1,34 @@
+# ALB Ingress (replaces OpenShift Route with edge TLS + HTTP->HTTPS redirect).
+# All demo apps share one internet-facing ALB via the "eks-gitops-demo" IngressGroup.
+# Placeholders: httpd-demo.example.com (DNS name), ACM certificate ARN.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: httpd-demo
+  labels:
+    app: httpd-demo
+    app.kubernetes.io/name: httpd-demo
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: eks-gitops-demo
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-0000-0000-000000000000
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /
+    alb.ingress.kubernetes.io/success-codes: "200-399"
+    alb.ingress.kubernetes.io/tags: app=httpd-demo
+spec:
+  ingressClassName: alb
+  rules:
+    - host: httpd-demo.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: httpd-demo
+                port:
+                  name: http

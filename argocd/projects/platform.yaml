@@ -1,0 +1,29 @@
+# AppProject for cluster-wide EKS platform add-ons
+# (AWS Load Balancer Controller, External Secrets Operator, StorageClasses, ClusterSecretStores).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: "EKS platform add-ons managed by ArgoCD"
+  sourceRepos:
+    - https://github.com/rich-p-ai/argo-apps-demo.git
+    - https://aws.github.io/eks-charts
+    - https://charts.external-secrets.io
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+    - server: https://kubernetes.default.svc
+      namespace: external-secrets
+  # Add-ons install CRDs, webhooks, RBAC, IngressClasses and StorageClasses
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  namespaceResourceWhitelist:
+    - group: '*'
+      kind: '*'
