@@ -1,5 +1,6 @@
 # CI/CD for the GitOps demo.
-#  validate : GitHub-hosted runner - kustomize build, kubeconform schema checks, helm template
+#  validate : GitHub-hosted runner - kustomize status per kustomization (every branch, every push),
+#             kubeconform schema checks, helm template
 #  deploy   : self-hosted runner on the bastion inside the VPC (the Kubernetes API is private).
 #             Runs installation.sh (idempotent): AWS prerequisites, ArgoCD, App of Apps bootstrap,
 #             then waits until ArgoCD has synced THIS commit and publishes the app URLs.
@@ -7,7 +8,7 @@ name: validate-and-deploy
 
 on:
   push:
-    branches: [eks-gitops-app, main]
+    branches: ['**']          # validate every commit on every branch; deploy is gated below
   pull_request:
     branches: [eks-gitops-app, main]
   workflow_dispatch:
@@ -31,16 +32,37 @@ jobs:
             | tar xz -C /usr/local/bin kubeconform
           kubeconform -v
 
-      - name: Kustomize build + schema validation
+      - name: Kustomize status (every kustomization)
+        # Builds every kustomization, keeps going after failures, and writes a status table
+        # to the job summary. The step fails if any kustomization does not build.
+        run: |
+          set -uo pipefail
+          mkdir -p rendered
+          fail=0
+          {
+            echo "### Kustomize status"
+            echo ""
+            echo "| Kustomization | Estado | Recursos |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r k; do
+            dir="$(dirname "$k")"; out="rendered/$(echo "$dir" | tr / _).yaml"
+            if kubectl kustomize "$dir" > "$out" 2> /tmp/kustomize-err.txt; then
+              n="$(grep -c '^kind:' "$out")"
+              echo "| $dir | ✅ OK | $n |" >> "$GITHUB_STEP_SUMMARY"
+              echo "OK    $dir ($n resources)"
+            else
+              fail=1
+              echo "| $dir | ❌ FAIL | – |" >> "$GITHUB_STEP_SUMMARY"
+              echo "FAIL  $dir"; sed 's/^/      /' /tmp/kustomize-err.txt
+            fi
+          done < <(find apps argocd clusters platform -name kustomization.yaml | sort)
+          cp bootstrap/*.yaml rendered/
+          exit "$fail"
+
+      - name: Kubeconform schema validation
         run: |
           set -euo pipefail
-          mkdir -p rendered
-          for k in $(find apps argocd clusters platform -name kustomization.yaml | sort); do
-            dir="$(dirname "$k")"; out="rendered/$(echo "$dir" | tr / _).yaml"
-            kubectl kustomize "$dir" > "$out"
-            echo "built $dir"
-          done
-          cp bootstrap/*.yaml rendered/
           # CustomResourceDefinition objects (vendored upstream Gateway API CRDs) have no
           # kubeconform schema; the custom resources themselves (HTTPRoute, Application, ...)
           # are validated against the CRDs-catalog schemas below.
