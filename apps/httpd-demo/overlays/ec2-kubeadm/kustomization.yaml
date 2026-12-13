@@ -12,6 +12,13 @@ resources:
   - ../eks
   - httproute.yaml
 
+# Custom home page. The generated ConfigMap name carries a hash of its content
+# (httpd-demo-content-<hash>), so editing index.html triggers a rolling update.
+configMapGenerator:
+  - name: httpd-demo-content
+    files:
+      - index.html
+
 patches:
   # The ALB Ingress is replaced by the HTTPRoute
   - target:
@@ -31,3 +38,21 @@ patches:
       - op: add
         path: /metadata/labels/gateway-access
         value: public
+  # Serve index.html from the generated ConfigMap
+  - target:
+      kind: Deployment
+      name: httpd-demo
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          - name: content
+            configMap:
+              name: httpd-demo-content
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - name: content
+            mountPath: /usr/share/nginx/html/index.html
+            subPath: index.html
+            readOnly: true
