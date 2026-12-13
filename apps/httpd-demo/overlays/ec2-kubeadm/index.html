@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>httpd-demo · GitOps en EC2</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 42em; margin: 3em auto; padding: 0 1em; line-height: 1.5; }
+    code { background: #8882; padding: 0 .3em; border-radius: 3px; }
+    .ok { color: #1a7f37; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>httpd-demo desplegado con GitOps</h1>
+  <p class="ok">Versión 2: esta página llegó por un Pull Request.</p>
+  <ol>
+    <li>Rama <code>feature/mi-cambio</code> → Pull Request contra <code>eks-gitops-app</code></li>
+    <li>GitHub Actions <code>validate</code>: kustomize build, kubeconform, helm template</li>
+    <li>Merge → Argo CD detecta el commit y sincroniza la Application <code>httpd-demo</code></li>
+    <li>Kustomize genera un ConfigMap con hash nuevo → rolling update del Deployment</li>
+  </ol>
+  <p>Cadena: Internet → NLB → Traefik (Gateway API) → HTTPRoute <code>/httpd-demo/</code> → Service → nginx.</p>
+</body>
+</html>
