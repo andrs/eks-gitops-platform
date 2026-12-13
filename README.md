@@ -2,7 +2,7 @@
 
 EKS port of [`rich-p-ai/argo-apps-demo`](https://github.com/rich-p-ai/argo-apps-demo)
 (originally written for OpenShift / OpenShift GitOps). Every ArgoCD object points at
-`https://github.com/rich-p-ai/argo-apps-demo.git`, revision **`eks-gitops-app`**,
+`https://github.com/andrs/eks-gitops-platform.git`, revision **`eks-gitops-app`**,
 and the paths assume the contents of this folder are the root of that branch.
 
 ## Architecture
@@ -110,7 +110,7 @@ APP_DOMAIN=apps.mycompany.com ./scripts/configure-eks.sh
 ## Deploy
 
 ```bash
-# 1. Push this folder as branch eks-gitops-app of github.com/rich-p-ai/argo-apps-demo
+# 1. Push this folder as branch eks-gitops-app of github.com/andrs/eks-gitops-platform
 # 2. Bootstrap
 kubectl apply -n argocd -f bootstrap/root-application.yaml
 # 3. Watch
@@ -121,6 +121,38 @@ for ns in httpd-demo pacman guestbook; do kubectl get ingress,pods,pvc -n $ns; d
 To target a remote EKS cluster from a central ArgoCD, register it
 (`argocd cluster add <context> --name <eks-name>`) and replace `server: https://kubernetes.default.svc`
 with `name: <eks-name>` in `argocd/` and `bootstrap/` (and in the AppProject destinations).
+
+## Current target: self-managed Kubernetes (kubeadm) on EC2
+
+The cluster this repo is deployed to today is **not EKS**: it is a kubeadm cluster
+(nodes `cp` / `worker`, Cilium) in `vpc-0b3ae8c11f347fef6`, eu-west-1a. It uses
+`bootstrap/root-application-ec2-kubeadm.yaml` → `clusters/ec2-kubeadm/` → `apps/*/overlays/ec2-kubeadm`:
+
+| EKS overlay | ec2-kubeadm overlay |
+|---|---|
+| ALB Ingress, HTTPS (ACM), shared IngressGroup | internet-facing **NLB** per app (`<app>-public` Service) in public subnet `subnet-02317cc49500f6b41` (only one AZ, and an ALB needs two), HTTP :80 |
+| IRSA roles on ServiceAccounts | EC2 instance profile `ec2-kubeadm-node-role` on the nodes (no EKS OIDC issuer) |
+| EBS CSI managed add-on | EBS CSI Helm chart installed by ArgoCD (`clusters/ec2-kubeadm/aws-ebs-csi-driver.yaml`) |
+
+`installation.sh` provisions everything for this target (`install` | `status` | `uninstall`).
+
+## CI/CD (GitHub Actions)
+
+`.github/workflows/deploy.yaml`:
+
+| Job | Runs on | When | What |
+|---|---|---|---|
+| `validate` | GitHub-hosted `ubuntu-latest` | every push / PR to `main` or `eks-gitops-app` | kustomize build of every kustomization, `kubeconform -strict` (built-in + CRD schemas), `helm template` for each chart/values pair, `bash -n` |
+| `deploy` | self-hosted runner `ec2-kubeadm-deployer` on the bastion (10.0.10.69) | push to `eks-gitops-app`, or manual *Run workflow* on that branch | `./installation.sh install` with `EXPECTED_REVISION=<commit>`: waits until ArgoCD has synced that commit and all apps are Healthy, then writes the app URLs to the job summary |
+
+The Kubernetes API is private, so deploys go through the self-hosted runner. It runs as
+`ubuntu` on the bastion, using that user's kubeconfig and AWS credentials. Pull requests never
+reach it, and the repo requires approval before workflows from outside contributors run.
+The runner is installed as a systemd service under `/home/ubuntu/actions-runner`:
+
+```bash
+sudo systemctl status 'actions.runner.andrs-eks-gitops-platform.*'
+```
 
 ## What changed from the OpenShift version
 

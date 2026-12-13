@@ -1,0 +1,98 @@
+# CI/CD for the GitOps demo.
+#  validate : GitHub-hosted runner - kustomize build, kubeconform schema checks, helm template
+#  deploy   : self-hosted runner on the bastion inside the VPC (the Kubernetes API is private).
+#             Runs installation.sh (idempotent): AWS prerequisites, ArgoCD, App of Apps bootstrap,
+#             then waits until ArgoCD has synced THIS commit and publishes the app URLs.
+name: validate-and-deploy
+
+on:
+  push:
+    branches: [eks-gitops-app, main]
+  pull_request:
+    branches: [eks-gitops-app, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KUBERNETES_VERSION: "1.35.0"
+  KUBECONFORM_VERSION: "v0.7.0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubeconform
+        run: |
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar xz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Kustomize build + schema validation
+        run: |
+          set -euo pipefail
+          mkdir -p rendered
+          for k in $(find apps argocd clusters platform -name kustomization.yaml | sort); do
+            dir="$(dirname "$k")"; out="rendered/$(echo "$dir" | tr / _).yaml"
+            kubectl kustomize "$dir" > "$out"
+            echo "built $dir"
+          done
+          cp bootstrap/*.yaml rendered/
+          kubeconform -strict -summary -output text \
+            -kubernetes-version "$KUBERNETES_VERSION" \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered/
+
+      - name: Helm template platform charts
+        run: |
+          set -euo pipefail
+          helm repo add eks https://aws.github.io/eks-charts
+          helm repo add external-secrets https://charts.external-secrets.io
+          helm repo add aws-ebs-csi-driver https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+          helm repo update
+          for v in platform/helm-values/aws-load-balancer-controller.yaml platform/helm-values/ec2-kubeadm/aws-load-balancer-controller.yaml; do
+            helm template aws-load-balancer-controller eks/aws-load-balancer-controller --version 3.7.1 -n kube-system -f "$v" > /dev/null && echo "OK $v"
+          done
+          for v in platform/helm-values/external-secrets.yaml platform/helm-values/ec2-kubeadm/external-secrets.yaml; do
+            helm template external-secrets external-secrets/external-secrets --version 2.15.0 -n external-secrets -f "$v" > /dev/null && echo "OK $v"
+          done
+          helm template aws-ebs-csi-driver aws-ebs-csi-driver/aws-ebs-csi-driver --version 2.70.0 -n kube-system \
+            -f platform/helm-values/ec2-kubeadm/aws-ebs-csi-driver.yaml > /dev/null && echo "OK aws-ebs-csi-driver"
+
+      - name: Shell syntax
+        run: |
+          bash -n installation.sh
+          for f in scripts/*.sh; do bash -n "$f"; done
+
+  deploy:
+    needs: validate
+    # Only pushes / manual runs of the branch ArgoCD tracks; never pull requests or forks
+    if: >-
+      github.repository == 'andrs/eks-gitops-platform' &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/eks-gitops-app'
+    runs-on: [self-hosted, linux, ec2-kubeadm-deployer]
+    environment:
+      name: ec2-kubeadm
+    concurrency:
+      group: deploy-ec2-kubeadm
+      cancel-in-progress: false
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy via ArgoCD (installation.sh)
+        env:
+          GIT_REPO_URL: https://github.com/${{ github.repository }}.git
+          GIT_REVISION: eks-gitops-app
+          EXPECTED_REVISION: ${{ github.sha }}
+          WAIT_TIMEOUT: "1800"
+        run: ./installation.sh install
+
+      - name: Status
+        if: always()
+        run: ./installation.sh status

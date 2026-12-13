@@ -13,7 +13,7 @@ spec:
   goTemplateOptions: ["missingkey=error"]
   generators:
     - git:
-        repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+        repoURL: https://github.com/andrs/eks-gitops-platform.git
         revision: eks-gitops-app
         directories:
           - path: apps/*/overlays/eks
@@ -29,7 +29,7 @@ spec:
     spec:
       project: demo-apps
       source:
-        repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+        repoURL: https://github.com/andrs/eks-gitops-platform.git
         targetRevision: eks-gitops-app
         path: '{{ .path.path }}'
       destination:

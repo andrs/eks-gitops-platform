@@ -15,7 +15,7 @@ ingressClassConfig:
 defaultTargetType: instance
 defaultTags:
   managed-by: argocd
-  gitops-repo: argo-apps-demo
+  gitops-repo: eks-gitops-platform
 resources:
   requests:
     cpu: 100m

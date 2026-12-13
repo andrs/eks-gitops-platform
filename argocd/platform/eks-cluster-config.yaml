@@ -12,7 +12,7 @@ metadata:
 spec:
   project: platform
   source:
-    repoURL: https://github.com/rich-p-ai/argo-apps-demo.git
+    repoURL: https://github.com/andrs/eks-gitops-platform.git
     targetRevision: eks-gitops-app
     path: platform/cluster-config
   destination:

@@ -12,7 +12,7 @@ metadata:
 spec:
   description: "EKS platform add-ons managed by ArgoCD"
   sourceRepos:
-    - https://github.com/rich-p-ai/argo-apps-demo.git
+    - https://github.com/andrs/eks-gitops-platform.git
     - https://aws.github.io/eks-charts
     - https://charts.external-secrets.io
   destinations:

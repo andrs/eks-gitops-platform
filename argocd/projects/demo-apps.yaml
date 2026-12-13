@@ -12,7 +12,7 @@ metadata:
 spec:
   description: "Demo applications deployed to EKS via App of Apps / ApplicationSet"
   sourceRepos:
-    - https://github.com/rich-p-ai/argo-apps-demo.git
+    - https://github.com/andrs/eks-gitops-platform.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: httpd-demo

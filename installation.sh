@@ -22,8 +22,9 @@
 #
 # Overridable environment variables (defaults in brackets):
 #   CLUSTER_NAME [ec2-kubeadm]  AWS_REGION [aws configure / eu-west-1]
-#   ARGOCD_VERSION [v3.6.6]     GIT_REPO_URL [https://github.com/rich-p-ai/argo-apps-demo.git]
+#   ARGOCD_VERSION [v3.6.6]     GIT_REPO_URL [https://github.com/andrs/eks-gitops-platform.git]
 #   GIT_REVISION [eks-gitops-app]  WAIT_TIMEOUT [1800 seconds]
+#   EXPECTED_REVISION [unset; commit SHA ArgoCD must have synced, set by GitHub Actions]
 #   VPC_ID [vpc-0b3ae8c11f347fef6]  PUBLIC_SUBNET_ID [subnet-02317cc49500f6b41]
 #   (PUBLIC_SUBNET_ID is also referenced in apps/*/overlays/ec2-kubeadm/service-public.yaml)
 # =============================================================================
@@ -33,9 +34,10 @@ CLUSTER_NAME="${CLUSTER_NAME:-ec2-kubeadm}"
 AWS_REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || true)}"
 AWS_REGION="${AWS_REGION:-eu-west-1}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-v3.6.6}"
-GIT_REPO_URL="${GIT_REPO_URL:-https://github.com/rich-p-ai/argo-apps-demo.git}"
+GIT_REPO_URL="${GIT_REPO_URL:-https://github.com/andrs/eks-gitops-platform.git}"
 GIT_REVISION="${GIT_REVISION:-eks-gitops-app}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-1800}"
+EXPECTED_REVISION="${EXPECTED_REVISION:-}"
 VPC_ID="${VPC_ID:-vpc-0b3ae8c11f347fef6}"
 PUBLIC_SUBNET_ID="${PUBLIC_SUBNET_ID:-subnet-02317cc49500f6b41}"
 
@@ -238,11 +240,16 @@ bootstrap() {
   log "Bootstrapping App of Apps (clusters/ec2-kubeadm)"
   kubectl apply -n argocd -f "$ROOT_APP" >/dev/null
   info "root application demo-apps-root applied"
+  # Ask ArgoCD to re-read Git now instead of waiting for the 3-minute poll
+  kubectl -n argocd annotate applications.argoproj.io --all argocd.argoproj.io/refresh=normal --overwrite >/dev/null
+  info "refresh requested for all applications"
 }
 
 # ---------------------------------------------------------------------------
 app_status() { kubectl -n argocd get applications.argoproj.io "$1" \
   -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null || echo "Missing/Missing"; }
+app_revision() { kubectl -n argocd get applications.argoproj.io "$1" \
+  -o jsonpath='{.status.sync.revision}' 2>/dev/null || true; }
 
 wait_for_apps() {
   log "Waiting for ArgoCD applications to become Synced/Healthy (timeout ${WAIT_TIMEOUT}s)"
@@ -254,6 +261,13 @@ wait_for_apps() {
       line+="$a=$s  "
       [[ "$s" == "Synced/Healthy" ]] || all=0
     done
+    # Workloads and root must be synced to the commit being deployed (single-source apps)
+    if [[ -n "$EXPECTED_REVISION" ]]; then
+      for a in demo-apps-root eks-cluster-config "${APPS[@]}"; do
+        local r; r="$(app_revision "$a")"
+        [[ "$r" == "$EXPECTED_REVISION" ]] || { all=0; line+="[$a@${r:0:7}!=${EXPECTED_REVISION:0:7}] "; }
+      done
+    fi
     info "$line"
     (( all )) && break
     (( SECONDS > end )) && { kubectl -n argocd get applications.argoproj.io; die "timed out waiting for applications"; }
@@ -264,6 +278,9 @@ wait_for_apps() {
 print_urls() {
   log "Application URLs"
   local end=$((SECONDS + 600))
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '### Deployed %s\n\n| App | URL | HTTP |\n|---|---|---|\n' "${EXPECTED_REVISION:-$GIT_REVISION}" >> "$GITHUB_STEP_SUMMARY"
+  fi
   for app in "${APPS[@]}"; do
     local host=""
     until [[ -n "$host" ]] || (( SECONDS > end )); do
@@ -277,6 +294,9 @@ print_urls() {
       [[ "$code" =~ ^[23] ]] || sleep 15
     done
     printf '    %-11s http://%s   (HTTP %s)\n' "$app" "$host" "$code"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      printf '| %s | http://%s | %s |\n' "$app" "$host" "$code" >> "$GITHUB_STEP_SUMMARY"
+    fi
   done
   info ""
   info "ArgoCD UI: kubectl -n argocd port-forward svc/argocd-server 8080:443  ->  https://localhost:8080"

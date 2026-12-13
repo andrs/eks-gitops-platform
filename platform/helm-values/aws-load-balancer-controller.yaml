@@ -31,7 +31,7 @@ defaultTargetType: ip
 # Tags applied to every AWS resource the controller creates
 defaultTags:
   managed-by: argocd
-  gitops-repo: argo-apps-demo
+  gitops-repo: eks-gitops-platform
 
 resources:
   requests:
