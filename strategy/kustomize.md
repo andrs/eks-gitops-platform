@@ -40,7 +40,7 @@ flowchart LR
 | `patches` JSON 6902 (`op: add/replace`) | Cambia una ruta exacta del objeto | `mongodb-pvc-gp3-patch.yaml` fija `storageClassName: gp3` y `5Gi` |
 | `patches` con `$patch: delete` | Elimina un objeto heredado de la capa inferior | El overlay `ec2-kubeadm` borra el `Ingress` ALB |
 | `target` | Selecciona a qué objeto se aplica el patch (`kind`, `name`) | `target: {kind: Deployment, name: mongo}` |
-
+| `configMapGenerator` | Genera un `ConfigMap` con sufijo `<hash>` y reescribe las referencias para forzar rollouts al cambiar valores | `mongo-config` en `apps/pacman/base/kustomization.yaml` |
 ---
 
 ## 3. Nivel 1: aplicaciones (`apps/<app>/`)
@@ -117,6 +117,7 @@ Resultado real de `kubectl kustomize apps/pacman/overlays/ec2-kubeadm`:
 | PodDisruptionBudget | 1 | eks |
 | HTTPRoute | 1 | ec2-kubeadm |
 | Ingress | **0** | creado en eks, borrado en ec2-kubeadm |
+| `configMapGenerator` | Genera un `ConfigMap` con sufijo `<hash>` y reescribe las referencias para forzar rollouts al cambiar valores | `mongo-config` en `apps/pacman/base/kustomization.yaml` |
 
 `httpd-demo` y `guestbook` siguen el mismo patrón (sin ExternalSecret ni PVC).
 
@@ -181,6 +182,32 @@ Salida de `kubectl kustomize clusters/ec2-kubeadm`: 2 `AppProject`, 6 `Applicati
 
 ---
 
+## 5. Añadir una variable de configuración
+
+Cuando un pod necesita configuración no secreta (variables de entorno o flags), no se edita un
+`ConfigMap` estático ni el script `mongo-init` (que solo corre en el primer arranque cuando
+`/data/db` está vacío). Se usa `configMapGenerator` en el `kustomization.yaml` de `base`:
+
+```yaml
+# apps/pacman/base/kustomization.yaml
+configMapGenerator:
+  - name: mongo-config
+    literals:
+      - MONGO_LOG_VERBOSITY=0
+
+---
+
+Y se referencia por su nombre lógico en el Deployment mediante configMapKeyRef:
+  
+# apps/pacman/base/mongodb-deployment.yaml
+env:
+  - name: MONGO_LOG_VERBOSITY
+    valueFrom:
+      configMapKeyRef:
+        name: mongo-config   # Kustomize lo reescribe a mongo-config-<hash>
+        key: MONGO_LOG_VERBOSITY
+        
+
 ## 6. Comandos útiles
 
 ```bash
@@ -199,5 +226,8 @@ diff <(kubectl kustomize apps/pacman/overlays/eks) <(kubectl kustomize apps/pacm
 # Contra el clúster, sin aplicar
 kubectl apply -k apps/pacman/overlays/ec2-kubeadm --dry-run=server
 ```
+
+
+
 
 Ver también: [`flujo-argocd.md`](flujo-argocd.md) (cómo Argo CD consume estas kustomizations).
