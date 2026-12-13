@@ -8,7 +8,7 @@
 #   1. Sets spec.providerID on the nodes (needed by the AWS Load Balancer Controller)
 #   2. IAM: policies + node role + instance profile attached to the cluster nodes
 #      (no EKS OIDC issuer -> no IRSA; controllers use the instance profile)
-#   3. Network: validates the target VPC and the public (bastion) subnet used for the
+#   3. Network: node-to-node SG rule, CoreDNS upstream fix; validates the target VPC and the public (bastion) subnet used for the
 #      internet-facing NLBs (one subnet / one AZ -> NLB, since an ALB needs two AZs)
 #   4. AWS Secrets Manager secret with generated MongoDB credentials
 #   5. ArgoCD (pinned version) in namespace argocd
@@ -185,6 +185,42 @@ setup_network() {
   [[ "$rtb" == igw-* ]] || die "subnet $PUBLIC_SUBNET_ID has no 0.0.0.0/0 route to an internet gateway"
   info "subnet $PUBLIC_SUBNET_ID ($az) routes to $rtb - OK"
   printf '%s\n' "${NODE_AZS[@]}" | grep -qx "$az" || warn "no worker node in $az; enable NLB cross-zone load balancing"
+
+  # Node-to-node traffic (kubelet 10250, Cilium VXLAN UDP 8472, CoreDNS, webhooks) must be
+  # allowed between the cluster nodes. Self-referencing rule: nodes in the SG only.
+  if aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$NODE_SG" \
+       --query "SecurityGroupRules[?!IsEgress && IpProtocol=='-1' && ReferencedGroupInfo.GroupId=='$NODE_SG'] | [0].SecurityGroupRuleId" \
+       --output text | grep -q '^sgr-'; then
+    info "node SG $NODE_SG already allows node-to-node traffic"
+  else
+    aws ec2 authorize-security-group-ingress --group-id "$NODE_SG" --ip-permissions \
+      "IpProtocol=-1,UserIdGroupPairs=[{GroupId=$NODE_SG,Description=\"k8s node-to-node (kubelet, Cilium VXLAN, DNS) - eks-gitops-app installation\"}]" >/dev/null
+    info "node SG $NODE_SG: added self-referencing node-to-node rule"
+  fi
+}
+
+# CoreDNS forwards to the node's resolver (VPC DNS 10.0.0.2). With Cilium's default pod pool
+# (10.0.0.0/8, /24 per node) that IP falls inside a node's pod CIDR and is unreachable, so
+# point CoreDNS at the link-local Amazon DNS endpoint instead (same resolver, no overlap).
+fix_coredns() {
+  log "CoreDNS upstream -> 169.254.169.253 (Amazon-provided DNS)"
+  local cf
+  cf="$(kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}')"
+  if grep -q 'forward . 169.254.169.253' <<<"$cf"; then
+    info "already configured"
+  elif grep -q 'forward . /etc/resolv.conf' <<<"$cf"; then
+    kubectl -n kube-system get cm coredns -o json | python3 -I -c '
+import json, sys
+cm = json.load(sys.stdin)
+cm["data"]["Corefile"] = cm["data"]["Corefile"].replace("forward . /etc/resolv.conf", "forward . 169.254.169.253")
+for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"): cm["metadata"].pop(k, None)
+print(json.dumps(cm))' | kubectl apply -f - >/dev/null 2>&1
+    kubectl -n kube-system rollout restart deploy/coredns >/dev/null
+    kubectl -n kube-system rollout status deploy/coredns --timeout=180s >/dev/null
+    info "CoreDNS updated and restarted"
+  else
+    warn "unexpected CoreDNS forward configuration - left unchanged"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -347,6 +383,10 @@ uninstall() {
   for p in "$ALB_POLICY" "$ESO_POLICY"; do
     aws iam delete-policy --policy-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:policy/$p" 2>/dev/null && info "policy $p deleted" || true
   done
+  local sgr
+  sgr="$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$NODE_SG" \
+    --query "SecurityGroupRules[?!IsEgress && ReferencedGroupInfo.GroupId=='$NODE_SG' && contains(Description || '', 'eks-gitops-app installation')].SecurityGroupRuleId" --output text)"
+  [[ -n "$sgr" ]] && aws ec2 revoke-security-group-ingress --group-id "$NODE_SG" --security-group-rule-ids $sgr >/dev/null && info "node SG rule $sgr revoked"
   aws secretsmanager delete-secret --secret-id "$APP_SECRET" --recovery-window-in-days 7 >/dev/null 2>&1 && info "secret $APP_SECRET scheduled for deletion (7 days)" || true
   info "node spec.providerID values are immutable and were left in place"
   log "Uninstall complete"
@@ -360,6 +400,7 @@ case "${1:-install}" in
     set_provider_ids
     setup_iam
     setup_network
+    fix_coredns
     setup_secret
     install_argocd
     check_git
