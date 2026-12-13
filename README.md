@@ -13,6 +13,8 @@
 ![Helm](https://img.shields.io/badge/Helm-charts-0F1689?logo=helm&logoColor=white)
 ![External Secrets](https://img.shields.io/badge/External%20Secrets-2.15.0-4B32C3)
 ![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CI%2FCD-2088FF?logo=githubactions&logoColor=white)
+![Gateway API](https://img.shields.io/badge/Gateway%20API-v1.7.0-326CE5?logo=kubernetes&logoColor=white)
+![Traefik](https://img.shields.io/badge/Traefik-v3.8.1-24A1C1?logo=traefikproxy&logoColor=white)
 ![Cilium](https://img.shields.io/badge/CNI-Cilium-F8C517?logo=cilium&logoColor=black)
 ![MongoDB](https://img.shields.io/badge/MongoDB-5.0-47A248?logo=mongodb&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7.2-DC382D?logo=redis&logoColor=white)
@@ -37,7 +39,7 @@ Two deployment targets share the same manifests through Kustomize overlays:
 | 🎯 Target | Bootstrap | Workload overlay | Exposure |
 |---|---|---|---|
 | **Amazon EKS** | `bootstrap/root-application.yaml` | `apps/*/overlays/eks` | ALB `Ingress` (HTTPS/ACM, shared IngressGroup) |
-| **Self-managed kubeadm on EC2** *(current deployment)* | `bootstrap/root-application-ec2-kubeadm.yaml` | `apps/*/overlays/ec2-kubeadm` | Internet-facing NLB per app (`<app>-public` Service) |
+| **Self-managed kubeadm on EC2** *(current deployment)* | `bootstrap/root-application-ec2-kubeadm.yaml` | `apps/*/overlays/ec2-kubeadm` | **One** internet-facing NLB → Gateway API (Traefik) → path-based `HTTPRoute` per app |
 
 > 💡 **Tip:** All Argo CD sources point to `https://github.com/andrs/eks-gitops-platform.git` at revision **`eks-gitops-app`**. Argo CD deploys whatever is on that branch.
 
@@ -46,7 +48,8 @@ Two deployment targets share the same manifests through Kustomize overlays:
 ## ✨ Key Features
 
 - 🔁 **GitOps end-to-end**: App of Apps, sync waves and an `ApplicationSet` git generator. Every `apps/*/overlays/<target>` directory becomes an Argo CD Application.
-- ⚖️ **AWS Load Balancer Controller**: ALB Ingress on EKS, NLB `Service type: LoadBalancer` on the single-AZ kubeadm cluster.
+- 🚪 **Gateway API with a single load balancer**: on EC2, Traefik implements Gateway API behind **one** NLB. Each app attaches an `HTTPRoute` that routes `/<app>/*` to its Service.
+- ⚖️ **AWS Load Balancer Controller**: ALB Ingress on EKS, and the gateway's NLB on the single-AZ kubeadm cluster.
 - 💾 **Encrypted EBS `gp3` storage**: MongoDB data lives on a CSI-provisioned volume created with `WaitForFirstConsumer` (in the AZ where the pod is scheduled).
 - 🔒 **No hard-coded secrets**: MongoDB credentials come from AWS Secrets Manager through an `ExternalSecret`.
 - 🪪 **IAM per target**: IRSA roles on EKS, EC2 instance profile on kubeadm (which has no OIDC issuer).
@@ -63,17 +66,16 @@ Two deployment targets share the same manifests through Kustomize overlays:
 
 ```mermaid
 flowchart LR
-    user([👤 User / Browser]) -->|HTTP :80| nlb1 & nlb2 & nlb3
+    user([👤 User / Browser]) -->|HTTP :80| nlb
 
     subgraph VPC["☁️ VPC vpc-0b3ae8c11f347fef6 (eu-west-1)"]
         subgraph PUB["🌐 Public subnet subnet-02317cc49500f6b41 (eu-west-1a)"]
-            nlb1[NLB httpd-demo-public]
-            nlb2[NLB pacman-public]
-            nlb3[NLB guestbook-public]
+            nlb{{"⚖️ ONE NLB<br/>Service traefik/traefik"}}
             bastion[🖥️ Bastion<br/>kubectl · aws · GH runner]
         end
         subgraph PRIV["🔐 Private subnet 10.0.110.0/24"]
-            subgraph WORKER["worker node (NodePort, instance targets)"]
+            subgraph WORKER["worker node"]
+                traefik["🚪 Traefik ×2<br/>Gateway public-gateway<br/>listener web :8000"]
                 httpd[httpd-demo ×2<br/>nginx :8080]
                 pacman[pacman ×2<br/>node.js :8080]
                 mongo[(MongoDB 5.0)]
@@ -85,13 +87,20 @@ flowchart LR
         end
     end
 
-    nlb1 --> httpd
-    nlb2 --> pacman --> mongo
-    nlb3 --> gb
+    nlb -->|NodePort · instance targets| traefik
+    traefik -->|"HTTPRoute /httpd-demo/*"| httpd
+    traefik -->|"HTTPRoute /pacman/*"| pacman --> mongo
+    traefik -->|"HTTPRoute /guestbook/*"| gb
     rf --> rl
     mongo -.-> ebs[(💾 EBS gp3 5Gi<br/>encrypted)]
     bastion -->|:6443| cp
 ```
+
+| Request | HTTPRoute behaviour |
+|---|---|
+| `GET /<app>` | `301` → `/<app>/` (apps use relative asset/API URLs) |
+| `GET /<app>/<path>` | `URLRewrite` prefix → `/<path>` → `Service <app>:8080` |
+| any other path | `404` from Traefik |
 
 ### Traffic flow: Amazon EKS
 
@@ -120,6 +129,8 @@ flowchart LR
 | External Secrets Operator | chart `2.15.0` | `external-secrets` | Argo CD (Helm) | IRSA (EKS) / instance profile (kubeadm) |
 | Amazon EBS CSI driver | managed add-on (EKS) / chart `2.70.0` (kubeadm) | `kube-system` | EKS / Argo CD | IRSA / instance profile |
 | `gp3` StorageClass + `ClusterSecretStore` | – | cluster-scoped | Argo CD (Kustomize) | – |
+| Gateway API CRDs *(kubeadm)* | `v1.7.0` standard | cluster-scoped | Argo CD (`platform/gateway-api`) | – |
+| Traefik, Gateway API implementation *(kubeadm)* | chart `43.2.0` / `v3.8.1` | `traefik` | Argo CD (Helm) | NLB via AWS LB Controller |
 
 ---
 
@@ -147,7 +158,9 @@ sequenceDiagram
 | Sync wave | Resources |
 |---|---|
 | `-20` | `AppProject/platform`, `AppProject/demo-apps` |
+| `-15` | `gateway-api-crds` *(kubeadm only)* |
 | `-10` | `aws-load-balancer-controller`, `external-secrets`, `aws-ebs-csi-driver` *(kubeadm only)* |
+| `-8` | `traefik`: GatewayClass, Gateway `public-gateway`, single NLB *(kubeadm only)* |
 | `-5` | `eks-cluster-config` (gp3 StorageClass, ClusterSecretStore) |
 | `10` | `ApplicationSet/demo-apps` → one Application per app |
 | `-1` *(inside pacman)* | `ExternalSecret/pacman-mongodb`, so the Secret exists before the pods start |
@@ -200,7 +213,7 @@ flowchart LR
 2. **Review the target network**. The defaults match the current environment:
    ```bash
    export VPC_ID=vpc-0b3ae8c11f347fef6
-   export PUBLIC_SUBNET_ID=subnet-02317cc49500f6b41   # also in apps/*/overlays/ec2-kubeadm/service-public.yaml
+   export PUBLIC_SUBNET_ID=subnet-02317cc49500f6b41   # also in platform/helm-values/ec2-kubeadm/traefik.yaml
    export AWS_REGION=eu-west-1
    ```
 
@@ -229,7 +242,7 @@ flowchart LR
 | `CLUSTER_NAME` | `ec2-kubeadm` | Prefix for IAM resources and the AWS LB controller cluster tag |
 | `AWS_REGION` | `aws configure` → `eu-west-1` | Region of the cluster |
 | `VPC_ID` | `vpc-0b3ae8c11f347fef6` | VPC the nodes must belong to |
-| `PUBLIC_SUBNET_ID` | `subnet-02317cc49500f6b41` | Public subnet (with an IGW route) for the NLBs |
+| `PUBLIC_SUBNET_ID` | `subnet-02317cc49500f6b41` | Public subnet (with an IGW route) for the gateway NLB |
 | `ARGOCD_VERSION` | `v3.6.6` | Argo CD release manifest to install |
 | `GIT_REPO_URL` | `https://github.com/andrs/eks-gitops-platform.git` | Git source checked before bootstrap |
 | `GIT_REVISION` | `eks-gitops-app` | Branch Argo CD tracks |
@@ -284,17 +297,19 @@ flowchart LR
 
 ```bash
 ./installation.sh status
-# or directly:
-for app in httpd-demo pacman guestbook; do
-  echo "$app: http://$(kubectl -n $app get svc $app-public -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
-done
+# or directly: one gateway NLB, one path per app
+GW=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+for app in httpd-demo pacman guestbook; do echo "$app: http://$GW/$app/"; done
+kubectl get gateway -A && kubectl get httproute -A
 ```
 
 ```bash
-curl -I http://<httpd-demo-nlb-hostname>/     # expect HTTP/1.1 200 OK
+curl -I  http://$GW/httpd-demo/                  # HTTP/1.1 200 OK
+curl -I  http://$GW/pacman                       # 301 -> /pacman/
+curl -s  http://$GW/pacman/highscores/list       # JSON from MongoDB
 ```
 
-> 💡 **Tip:** A new NLB needs **3–5 minutes** after it gets a hostname before DNS resolves and the targets pass health checks.
+> 💡 **Tip:** A new gateway NLB needs **3–5 minutes** after it gets a hostname before DNS resolves and the targets pass health checks.
 
 ### 🔑 2. Extract credentials
 
@@ -334,9 +349,10 @@ import json, subprocess, sys, time, urllib.request
 
 APPS = ["httpd-demo", "pacman", "guestbook"]
 
-def hostname(app: str) -> str:
+def gateway_hostname() -> str:
+    """Hostname of the single NLB in front of the Gateway API gateway."""
     out = subprocess.run(
-        ["kubectl", "-n", app, "get", "svc", f"{app}-public",
+        ["kubectl", "-n", "traefik", "get", "svc", "traefik",
          "-o", "jsonpath={.status.loadBalancer.ingress[0].hostname}"],
         capture_output=True, text=True, check=True)
     return out.stdout.strip()
@@ -360,7 +376,8 @@ def consume(app: str, results) -> bool:
     return len(ok) == len(results)
 
 if __name__ == "__main__":
-    passed = all(consume(a, produce(f"http://{hostname(a)}/")) for a in APPS)
+    gw = gateway_hostname()
+    passed = all(consume(a, produce(f"http://{gw}/{a}/")) for a in APPS)
     sys.exit(0 if passed else 1)
 ```
 
@@ -387,13 +404,14 @@ DRY_RUN=server ./scripts/validate.sh  # server-side dry-run against the current 
 │   ├── projects/                          # AppProjects: platform, demo-apps
 │   ├── platform/                          # Apps: aws-load-balancer-controller, external-secrets, eks-cluster-config
 │   └── workloads/demo-apps-applicationset.yaml
-├── 🖥️ clusters/ec2-kubeadm/               # reuses argocd/ + EBS CSI app + kubeadm patches
+├── 🖥️ clusters/ec2-kubeadm/               # reuses argocd/ + EBS CSI, Gateway API CRDs, Traefik apps
 ├── 🧱 platform/
 │   ├── cluster-config/                    # gp3 StorageClass, ClusterSecretStore (AWS Secrets Manager)
 │   ├── cluster-config-ec2-kubeadm/        # region patch for eu-west-1
-│   └── helm-values/                       # EKS values (IRSA) + ec2-kubeadm/ values (instance profile)
+│   ├── gateway-api/                       # Gateway API v1.7.0 standard CRDs (vendored)
+│   └── helm-values/                       # EKS values (IRSA) + ec2-kubeadm/ values (instance profile, Traefik)
 ├── 📦 apps/
-│   ├── httpd-demo/   { base/, overlays/eks/, overlays/ec2-kubeadm/ }
+│   ├── httpd-demo/   { base/, overlays/eks/, overlays/ec2-kubeadm/ }   # ec2-kubeadm: HTTPRoute
 │   ├── pacman/       { base/, overlays/eks/, overlays/ec2-kubeadm/ }   # + MongoDB, PVC, ExternalSecret
 │   └── guestbook/    { base/, overlays/eks/, overlays/ec2-kubeadm/ }   # + Redis leader/followers
 ├── 🔐 infra/iam/                          # IAM policy documents (LB controller, External Secrets)
@@ -419,7 +437,8 @@ DRY_RUN=server ./scripts/validate.sh  # server-side dry-run against the current 
 | `kubectl logs` → `dial tcp <node>:10250: i/o timeout` | Node SG blocks node-to-node traffic. `installation.sh` adds a self-referencing all-traffic rule |
 | App stuck `Unknown`, repo-server can't reach GitHub | Pod DNS. Cilium's pod pool `10.0.0.0/8` overlaps the VPC resolver `10.0.0.2`, so CoreDNS must forward to `169.254.169.253` |
 | LB controller / EBS CSI: `failed to introspect region from EC2Metadata` | IMDSv2 token replies are dropped. Set the instance metadata hop limit to `3` |
-| `<app>-public` has no hostname | `kubectl -n kube-system logs deploy/aws-load-balancer-controller`, the node `providerID`, and the instance profile |
+| `traefik/traefik` Service has no hostname | `kubectl -n kube-system logs deploy/aws-load-balancer-controller`, the node `providerID`, and the instance profile |
+| `404` on `/<app>/` | `kubectl get httproute -A` (`Accepted`/`ResolvedRefs`), the namespace label `gateway-access=public`, and `kubectl -n traefik logs deploy/traefik` |
 | `pacman-mongodb` Secret missing | `kubectl -n pacman describe externalsecret pacman-mongodb`, the Secrets Manager secret, and IAM |
 | PVC `Pending` | `kubectl -n kube-system get pods -l app.kubernetes.io/name=aws-ebs-csi-driver`, and `AmazonEBSCSIDriverPolicy` |
 | Mongo app user missing | The init script only runs on an empty volume. Delete the PVC to re-initialise |
@@ -434,7 +453,7 @@ DRY_RUN=server ./scripts/validate.sh  # server-side dry-run against the current 
 ./installation.sh uninstall
 ```
 
-This removes the Argo CD apps (and with them the NLBs, EBS volumes and Secrets), Argo CD itself,
+This removes the Argo CD apps (and with them the gateway NLB, EBS volumes and Secrets), Argo CD itself,
 the IAM role, instance profile and policies, and the node-to-node SG rule. It schedules the
 Secrets Manager secret for deletion after a 7-day recovery window.
 

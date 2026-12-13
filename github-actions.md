@@ -73,8 +73,8 @@ if: >-
 | Paso | Comando / herramienta | Valida |
 |---|---|---|
 | Install kubeconform | `kubeconform v0.7.0` (release de GitHub) | — |
-| Kustomize build + schema validation | `kubectl kustomize` de cada `kustomization.yaml` en `apps/`, `argocd/`, `clusters/`, `platform/`, más `bootstrap/*.yaml`; `kubeconform -strict -kubernetes-version 1.35.0` con esquemas por defecto y el catálogo de CRDs `datreeio/CRDs-catalog` | Sintaxis, *build* de overlays, esquema de recursos nativos y CRDs (`Application`, `ApplicationSet`, `AppProject`, `ExternalSecret`, `ClusterSecretStore`); `-strict` rechaza campos desconocidos |
-| Helm template platform charts | `helm template` de `eks/aws-load-balancer-controller 3.7.1`, `external-secrets/external-secrets 2.15.0` y `aws-ebs-csi-driver 2.70.0` con cada archivo de values | Que los values sean válidos para cada chart |
+| Kustomize build + schema validation | `kubectl kustomize` de cada `kustomization.yaml` en `apps/`, `argocd/`, `clusters/`, `platform/`, más `bootstrap/*.yaml`; `kubeconform -strict -kubernetes-version 1.35.0` con esquemas por defecto y el catálogo de CRDs `datreeio/CRDs-catalog` | Sintaxis, *build* de overlays, esquema de recursos nativos y CRDs (`Application`, `ApplicationSet`, `AppProject`, `ExternalSecret`, `ClusterSecretStore`, `HTTPRoute`); `-strict` rechaza campos desconocidos |
+| Helm template platform charts | `helm template` de `eks/aws-load-balancer-controller 3.7.1`, `external-secrets/external-secrets 2.15.0` y `aws-ebs-csi-driver 2.70.0` y `traefik/traefik 43.2.0` con cada archivo de values | Que los values sean válidos para cada chart |
 | Shell syntax | `bash -n installation.sh` y `scripts/*.sh` | Sintaxis de los scripts |
 
 Para reproducirlo en local (con acceso al clúster):
@@ -120,7 +120,8 @@ Qué ocurre en cada ejecución (`installation.sh` es idempotente, así que solo 
 6. **Espera** a que todas las `Application` estén `Synced/Healthy` y a que `demo-apps-root`,
    `eks-cluster-config`, `httpd-demo`, `pacman` y `guestbook` tengan
    `status.sync.revision == EXPECTED_REVISION`, es decir, el commit que disparó el workflow.
-7. Escribe en el **Job summary** una tabla con la URL de cada NLB y su código HTTP.
+7. Escribe en el **Job summary** el hostname del NLB del Gateway y una tabla con la URL de cada app
+   (`http://<nlb>/<app>/`) y su código HTTP.
 
 Si se supera `WAIT_TIMEOUT` (1800 s), el job falla y muestra el estado de las `Application`.
 

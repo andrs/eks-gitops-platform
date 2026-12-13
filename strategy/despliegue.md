@@ -16,9 +16,11 @@ flowchart TD
     ROOT["Application demo-apps-root<br/>path: clusters/ec2-kubeadm"]
     ROOT -->|wave -20| P1[AppProject platform]
     ROOT -->|wave -20| P2[AppProject demo-apps]
+    ROOT -->|wave -15| A0[gateway-api-crds<br/>Gateway API v1.7.0]
     ROOT -->|wave -10| A1[aws-load-balancer-controller 3.7.1]
     ROOT -->|wave -10| A2[external-secrets 2.15.0]
     ROOT -->|wave -10| A3[aws-ebs-csi-driver 2.70.0]
+    ROOT -->|wave -8| A5[traefik 43.2.0<br/>Gateway public-gateway + NLB]
     ROOT -->|wave -5| A4[eks-cluster-config<br/>platform/cluster-config-ec2-kubeadm]
     ROOT -->|wave 10| AS[ApplicationSet demo-apps<br/>apps/*/overlays/ec2-kubeadm]
     AS --> W1[httpd-demo]
@@ -53,6 +55,8 @@ Todas las fuentes Git usan `repoURL: https://github.com/andrs/eks-gitops-platfor
 | `aws-load-balancer-controller` | `prune`, `selfHeal` | `ServerSideApply`, `RespectIgnoreDifferences` | 5 (`10s ×2`, máx. `5m`) |
 | `external-secrets` | `prune`, `selfHeal` | `CreateNamespace`, `ServerSideApply` | 5 (`10s ×2`, máx. `5m`) |
 | `aws-ebs-csi-driver` | `prune`, `selfHeal` | `ServerSideApply` | 5 (`10s ×2`, máx. `5m`) |
+| `gateway-api-crds` | **`prune: false`**, `selfHeal` | `ServerSideApply` | 5 (`10s ×2`, máx. `5m`) |
+| `traefik` | `prune`, `selfHeal` | `CreateNamespace` (etiqueta `gateway-access: public` vía `managedNamespaceMetadata`), `ServerSideApply`, `SkipDryRunOnMissingResource` | 10 (`10s ×2`, máx. `5m`) |
 | `eks-cluster-config` | `prune`, `selfHeal` | `SkipDryRunOnMissingResource` | 10 (`15s ×2`, máx. `5m`) |
 | `httpd-demo`, `pacman`, `guestbook` | `prune`, `selfHeal`, `allowEmpty: false` | `Validate`, `CreateNamespace`, `PrunePropagationPolicy=foreground`, `PruneLast`, `RespectIgnoreDifferences`, `ApplyOutOfSyncOnly`, `SkipDryRunOnMissingResource` | 10 (`10s ×2`, máx. `5m`) |
 
@@ -62,14 +66,16 @@ Todas las fuentes Git usan `repoURL: https://github.com/andrs/eks-gitops-platfor
 - **ignoreDifferences** (LB Controller): `caBundle` de los webhooks y `Secret aws-load-balancer-tls`,
   que el chart regenera en cada renderizado.
 - **Finalizers** `resources-finalizer.argocd.argoproj.io`: al borrar una `Application` se borran sus
-  recursos, incluidos los NLB y los volúmenes EBS.
+  recursos, incluidos el NLB del Gateway y los volúmenes EBS.
 
 ### 1.4 Orden (sync waves)
 
 | Wave | Objetos | Motivo |
 |---|---|---|
 | `-20` | `AppProject` `platform`, `demo-apps` | Prerrequisito de las `Application` |
+| `-15` | `gateway-api-crds` | CRDs de Gateway API, antes de Traefik y de los `HTTPRoute` |
 | `-10` | LB Controller, ESO, EBS CSI | CRDs, webhooks, `IngressClass`, driver CSI |
+| `-8` | `traefik` | `GatewayClass`, `Gateway public-gateway` y el NLB único |
 | `-5` | `eks-cluster-config` | Necesita la CRD `ClusterSecretStore` |
 | `10` | `ApplicationSet demo-apps` | Workloads |
 | `-1` (en `pacman`) | `ExternalSecret pacman-mongodb` | El `Secret` debe existir antes que los pods |
@@ -88,7 +94,9 @@ Todas las fuentes Git usan `repoURL: https://github.com/andrs/eks-gitops-platfor
 ├── bootstrap/root-application-ec2-kubeadm.yaml
 ├── clusters/ec2-kubeadm/
 │   ├── kustomization.yaml                 # ../../argocd + parches para EC2
-│   └── aws-ebs-csi-driver.yaml            # Application del driver EBS CSI
+│   ├── aws-ebs-csi-driver.yaml            # Application del driver EBS CSI
+│   ├── gateway-api-crds.yaml              # Application: CRDs Gateway API (platform/gateway-api)
+│   └── traefik.yaml                       # Application: Traefik (Gateway API) + NLB único
 ├── argocd/                                # App of Apps común
 │   ├── kustomization.yaml
 │   ├── projects/{platform,demo-apps}.yaml
@@ -97,12 +105,13 @@ Todas las fuentes Git usan `repoURL: https://github.com/andrs/eks-gitops-platfor
 ├── platform/
 │   ├── cluster-config/                    # StorageClass gp3 + ClusterSecretStore
 │   ├── cluster-config-ec2-kubeadm/        # Parche: region eu-west-1
-│   └── helm-values/ec2-kubeadm/           # values de LB Controller, ESO y EBS CSI (sin IRSA)
+│   ├── gateway-api/                       # CRDs Gateway API v1.7.0 (standard-install, vendorizado)
+│   └── helm-values/ec2-kubeadm/           # values de LB Controller, ESO, EBS CSI y Traefik (sin IRSA)
 ├── apps/<app>/
 │   ├── base/                              # Namespace, ServiceAccount, Deployment, Service (+PVC/ConfigMap)
 │   └── overlays/
 │       ├── eks/                           # Capa AWS común: gp3, ExternalSecret, scheduling, PDB
-│       └── ec2-kubeadm/                   # resources ../eks + service-public.yaml (NLB), elimina el Ingress
+│       └── ec2-kubeadm/                   # resources ../eks + httproute.yaml, elimina el Ingress, etiqueta el ns
 ├── infra/iam/                             # Políticas IAM usadas por installation.sh
 ├── scripts/validate.sh                    # Validación local
 └── .github/workflows/deploy.yaml          # CI/CD
@@ -111,7 +120,8 @@ Todas las fuentes Git usan `repoURL: https://github.com/andrs/eks-gitops-platfor
 **Convenciones:**
 - `base/` no depende del proveedor. Lo específico de AWS va en los overlays.
 - `overlays/ec2-kubeadm` hereda de `overlays/eks` y solo cambia la exposición: borra el `Ingress` con
-  `$patch: delete` y añade `Service <app>-public`.
+  `$patch: delete`, añade un `HTTPRoute` hacia `traefik/public-gateway` y etiqueta el namespace con
+  `gateway-access: public`.
 - Las etiquetas comunes se aplican con `labels` + `includeSelectors: false`, sin alterar los
   selectores inmutables.
 
@@ -184,7 +194,7 @@ Fases de `installation.sh install`:
 | 9 | `check_git` | Verifica que la rama existe en el remoto |
 | 10 | `bootstrap` | Aplica la raíz y fuerza un `refresh` |
 | 11 | `wait_for_apps` | Espera `Synced/Healthy` (y `EXPECTED_REVISION` si se indica) |
-| 12 | `print_urls` | Muestra la URL de cada NLB y comprueba que responde HTTP |
+| 12 | `print_urls` | Muestra `http://<nlb-gateway>/<app>/` de cada app y comprueba que responde HTTP |
 
 Variables: `CLUSTER_NAME` (`ec2-kubeadm`), `AWS_REGION`, `VPC_ID`, `PUBLIC_SUBNET_ID`,
 `ARGOCD_VERSION` (`v3.6.6`), `GIT_REPO_URL`, `GIT_REVISION` (`eks-gitops-app`),
@@ -209,15 +219,18 @@ kubectl -n argocd get applications -w
 ./installation.sh status
 kubectl -n argocd get applications
 kubectl -n pacman get externalsecret,secret,pvc        # SecretSynced=True · PVC Bound (gp3)
+kubectl get gatewayclass,gateway -A                     # Gateway public-gateway: PROGRAMMED=True
+kubectl get httproute -A                                 # un HTTPRoute por app
+h=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 for app in httpd-demo pacman guestbook; do
-  h=$(kubectl -n $app get svc $app-public -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
-  echo "$app → http://$h"; curl -s -o /dev/null -w '%{http_code}\n' "http://$h/"
+  echo "$app → http://$h/$app/"; curl -s -o /dev/null -w '%{http_code}\n' "http://$h/$app/"
 done
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 kubectl -n argocd port-forward svc/argocd-server 8080:443     # UI https://localhost:8080 (admin)
 ```
 
-> 💡 Un NLB recién creado tarda unos **3–5 minutos** en resolver por DNS y en pasar los health checks.
+> 💡 El NLB del Gateway tarda unos **3–5 minutos**, tras crearse, en resolver por DNS y en pasar los
+> health checks.
 
 ---
 
@@ -261,7 +274,7 @@ kubectl -n argocd get application pacman -o jsonpath='{.status.operationState.me
 |---|---|---|
 | `Synced` / `Healthy` | Clúster igual a Git, recursos sanos | — |
 | `OutOfSync` | Sincronización pendiente o fallida | Revisar `operationState.message` |
-| `Progressing` | Rollout en curso (NLB sin hostname, PVC sin `Bound`) | Esperar o revisar eventos |
+| `Progressing` | Rollout en curso (NLB del Gateway sin hostname, PVC sin `Bound`) | Esperar o revisar eventos |
 | `Degraded` | CrashLoop, probes fallidas | Rollback |
 | `Unknown` | Argo CD no puede leer Git | DNS y red de `argocd-repo-server` (§5.4) |
 
@@ -309,6 +322,6 @@ argocd app set pacman --sync-policy automated --self-heal --auto-prune
 ./installation.sh uninstall
 ```
 
-Elimina las aplicaciones (y con ellas los NLB y los volúmenes EBS), Argo CD, el rol, el instance
+Elimina las aplicaciones (y con ellas el NLB del Gateway y los volúmenes EBS), Argo CD, el rol, el instance
 profile, las políticas y la regla del SG, y programa el borrado del secreto (recuperable 7 días). Se
 conservan `spec.providerID` (inmutable), el *upstream* de CoreDNS y el hop limit de IMDS.

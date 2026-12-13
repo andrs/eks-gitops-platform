@@ -17,7 +17,7 @@ AWS para balanceo, almacenamiento y secretos:
 
 | Capa | Componentes |
 |---|---|
-| Plataforma | AWS Load Balancer Controller, External Secrets Operator (ESO), Amazon EBS CSI Driver, `StorageClass` `gp3`, `ClusterSecretStore` de AWS Secrets Manager |
+| Plataforma | Gateway API (CRDs v1.7.0) + Traefik v3.8.1, AWS Load Balancer Controller, External Secrets Operator (ESO), Amazon EBS CSI Driver, `StorageClass` `gp3`, `ClusterSecretStore` de AWS Secrets Manager |
 | Aplicaciones | `httpd-demo`, `pacman` (+ MongoDB), `guestbook` (+ Redis leader/followers) |
 | Entrega | Argo CD `v3.6.6`, `installation.sh`, GitHub Actions (`.github/workflows/deploy.yaml`) |
 
@@ -27,7 +27,7 @@ AWS para balanceo, almacenamiento y secretos:
 |---|---|---|
 | Raíz GitOps propia del clúster | `bootstrap/root-application-ec2-kubeadm.yaml` → `clusters/ec2-kubeadm/` | Reutiliza `argocd/` y aplica parches específicos para EC2 |
 | Overlay de workloads | `apps/*/overlays/ec2-kubeadm` (incluye `../eks`, la capa común de AWS) | Hereda almacenamiento `gp3`, `ExternalSecret`, *scheduling* y PDB |
-| Exposición con **NLB** | `Service <app>-public` `type: LoadBalancer` en la subred pública `subnet-02317cc49500f6b41` | Solo hay una subred pública (una AZ), y un ALB exige dos AZ |
+| **Gateway API** con un único NLB | `Gateway traefik/public-gateway` (Traefik), Service `traefik/traefik` `type: LoadBalancer` en la subred pública `subnet-02317cc49500f6b41`; un `HTTPRoute` por aplicación | Un solo punto de entrada y enrutado L7 por ruta. NLB porque solo hay una subred pública (una AZ) y un ALB exige dos |
 | Destinos `instance` (NodePort) | `nlb-target-type: instance`, `defaultTargetType: instance` | Las IP de pod (Cilium, overlay VXLAN) no son enrutables en la VPC |
 | Credenciales AWS por **instance profile** | Rol `ec2-kubeadm-node-role` asociado a los nodos | kubeadm no tiene emisor OIDC de EKS, así que no hay IRSA |
 | EBS CSI Driver por Helm | `clusters/ec2-kubeadm/aws-ebs-csi-driver.yaml` (chart `2.70.0`) | No existe el add-on gestionado |
@@ -36,34 +36,41 @@ AWS para balanceo, almacenamiento y secretos:
 
 ## 2. Flujos de la aplicación
 
-### 2.1 Tráfico de usuario
+### 2.1 Tráfico de usuario (Gateway API, un único NLB)
 
 ```mermaid
 flowchart LR
-    U([Usuario / navegador]) -->|HTTP :80| N1 & N2 & N3
+    U([Usuario / navegador]) -->|HTTP :80| NLB
     subgraph PUB["Subred pública subnet-02317cc49500f6b41 (eu-west-1a)"]
-        N1{{NLB httpd-demo-public}}
-        N2{{NLB pacman-public}}
-        N3{{NLB guestbook-public}}
+        NLB{{NLB único<br/>Service traefik/traefik}}
     end
     subgraph NODES["Nodos EC2 (subred privada)"]
-        NP1[NodePort] --> H[httpd-demo ×2 :8080]
-        NP2[NodePort] --> P[pacman ×2 :8080] -->|27017| M[(mongo)]
-        NP3[NodePort] --> G[guestbook ×2 :8080]
+        NLB -->|NodePort| TR[Traefik ×2<br/>entrypoint web :8000]
+        TR --> GW[Gateway public-gateway<br/>listener web · HTTP]
+        GW -->|/httpd-demo/*| R1[HTTPRoute httpd-demo] --> H[Service httpd-demo :8080]
+        GW -->|/pacman/*| R2[HTTPRoute pacman] --> P[Service pacman :8080] -->|27017| M[(mongo)]
+        GW -->|/guestbook/*| R3[HTTPRoute guestbook] --> G[Service guestbook :8080]
         RF[redis-follower ×2] -->|6379| RL[(redis-leader)]
     end
-    N1 --> NP1
-    N2 --> NP2
-    N3 --> NP3
 ```
 
-1. Cada aplicación tiene su propio NLB *internet-facing* (puerto 80), creado por el AWS Load Balancer
-   Controller a partir del `Service <app>-public`
-   (`apps/<app>/overlays/ec2-kubeadm/service-public.yaml`).
-2. El NLB envía el tráfico al **NodePort** de las instancias registradas (`target-type: instance`).
-   `kube-proxy` lo reenvía al puerto `http` (8080) de los pods.
-3. Health check del NLB: `HTTP` en `/`.
-4. `pacman` persiste las puntuaciones en MongoDB (`MONGO_SERVICE_HOST=mongo`, puerto `27017`, base
+1. **Un único NLB** *internet-facing* (puerto 80), creado por el AWS Load Balancer Controller para el
+   `Service traefik/traefik` (`platform/helm-values/ec2-kubeadm/traefik.yaml`). Destinos `instance`:
+   el NLB entrega en el NodePort de los nodos y `kube-proxy` lo reenvía a Traefik (`:8000`).
+2. Traefik implementa Gateway API (`GatewayClass traefik`). El `Gateway public-gateway`
+   (namespace `traefik`) tiene un listener `web` (HTTP) que solo admite rutas de namespaces con la
+   etiqueta `gateway-access: public`.
+3. Cada aplicación publica un `HTTPRoute`
+   (`apps/<app>/overlays/ec2-kubeadm/httproute.yaml`) que enruta las peticiones por **prefijo de
+   ruta**:
+
+   | Petición | Acción |
+   |---|---|
+   | `GET /<app>` (exacta) | `301` → `/<app>/` (las URLs relativas de las apps necesitan la barra final) |
+   | `GET /<app>/<ruta>` | `URLRewrite ReplacePrefixMatch /` → `Service <app>:8080/<ruta>` |
+
+4. `pacman` usa llamadas AJAX relativas (`highscores/list`, `user/stats`…), así que funciona bajo
+   `/pacman/` sin modificar la imagen. Persiste las puntuaciones en MongoDB (`mongo:27017`, base
    `pacman`).
 5. En `guestbook`, el frontend es `nginx-unprivileged`. `redis-follower` resuelve el leader por DNS
    (`GET_HOSTS_FROM=dns`).
@@ -114,12 +121,13 @@ flowchart LR
         C1[eks-charts<br/>aws-load-balancer-controller 3.7.1]
         C2[external-secrets 2.15.0]
         C3[aws-ebs-csi-driver 2.70.0]
+        C4[traefik 43.2.0]
     end
 
     subgraph AWS["AWS · eu-west-1 · VPC vpc-0b3ae8c11f347fef6"]
         subgraph PUB["Subred pública subnet-02317cc49500f6b41"]
             BAS[Bastion<br/>kubectl · aws · runner self-hosted]
-            NLB{{3 × NLB internet-facing}}
+            NLB{{1 × NLB internet-facing<br/>Service traefik/traefik}}
         end
         IAM[IAM: instance profile<br/>ec2-kubeadm-node-role]
         SM[(Secrets Manager)]
@@ -134,9 +142,10 @@ flowchart LR
             LBC[AWS LB Controller<br/>kube-system]
             CSI[EBS CSI Driver<br/>kube-system]
             ESO[External Secrets<br/>external-secrets]
+            TRF[Traefik · Gateway public-gateway<br/>ns traefik]
             SC[StorageClass gp3]
             CSS[ClusterSecretStore]
-            subgraph WL["Workloads"]
+            subgraph WL["Workloads (HTTPRoute por app)"]
                 HD[httpd-demo]
                 PM[pacman + mongo]
                 GB[guestbook + redis]
@@ -147,12 +156,13 @@ flowchart LR
     GHA -->|deploy job| BAS
     BAS -->|kubectl :6443| K8S
     GIT -->|pull| ROOT
-    PAPPS -->|Helm + $values| C1 & C2 & C3
-    PAPPS --> LBC & CSI & ESO & SC & CSS
+    PAPPS -->|Helm + $values| C1 & C2 & C3 & C4
+    PAPPS --> LBC & CSI & ESO & SC & CSS & TRF
     AS -->|apps/*/overlays/ec2-kubeadm| HD & PM & GB
     LBC & CSI & ESO -.->|IMDS| IAM
     LBC -->|crea| NLB
-    NLB -->|NodePort| HD & PM & GB
+    NLB -->|NodePort| TRF
+    TRF -->|/httpd-demo/ · /pacman/ · /guestbook/| HD & PM & GB
     ESO -->|GetSecretValue| SM
     PM -->|PVC mongo-storage| SC --> CSI -->|CreateVolume / Attach| EBS
 ```
@@ -166,11 +176,13 @@ flowchart LR
 | Objeto | Origen | Rol |
 |---|---|---|
 | `Application/demo-apps-root` | `bootstrap/root-application-ec2-kubeadm.yaml` | Raíz; `path: clusters/ec2-kubeadm`, auto-sync (`prune`, `selfHeal`) |
-| `AppProject/platform` | `argocd/projects/platform.yaml` + parche en `clusters/ec2-kubeadm` | Fuentes: repo Git, `eks-charts`, `external-secrets`, `aws-ebs-csi-driver`. Destinos `kube-system` y `external-secrets`. Recursos de clúster sin restricción |
+| `AppProject/platform` | `argocd/projects/platform.yaml` + parche en `clusters/ec2-kubeadm` | Fuentes: repo Git, `eks-charts`, `external-secrets`, `aws-ebs-csi-driver`, `traefik`. Destinos `kube-system`, `external-secrets` y `traefik`. Recursos de clúster sin restricción |
 | `AppProject/demo-apps` | `argocd/projects/demo-apps.yaml` | Solo el repo Git. Destinos `httpd-demo`, `pacman`, `guestbook`. Único recurso de clúster: `Namespace` |
 | `Application/aws-load-balancer-controller` | `argocd/platform/…` + parche de values | values `platform/helm-values/ec2-kubeadm/aws-load-balancer-controller.yaml`, wave `-10` |
 | `Application/external-secrets` | `argocd/platform/…` + parche de values | values `platform/helm-values/ec2-kubeadm/external-secrets.yaml`, wave `-10` |
 | `Application/aws-ebs-csi-driver` | `clusters/ec2-kubeadm/aws-ebs-csi-driver.yaml` | values `platform/helm-values/ec2-kubeadm/aws-ebs-csi-driver.yaml`, wave `-10` |
+| `Application/gateway-api-crds` | `clusters/ec2-kubeadm/gateway-api-crds.yaml` | CRDs Gateway API v1.7.0 (`platform/gateway-api`), wave `-15`, `prune: false` |
+| `Application/traefik` | `clusters/ec2-kubeadm/traefik.yaml` | Chart `traefik` `43.2.0`, values `platform/helm-values/ec2-kubeadm/traefik.yaml`, namespace `traefik`, wave `-8` |
 | `Application/eks-cluster-config` | `argocd/platform/…` + parche de `path` | `platform/cluster-config-ec2-kubeadm`, wave `-5` |
 | `ApplicationSet/demo-apps` | `argocd/workloads/…` + parche | Directorios `apps/*/overlays/ec2-kubeadm`, etiqueta `cluster: ec2-kubeadm`, wave `10` |
 
@@ -181,6 +193,8 @@ flowchart LR
 | **AWS Load Balancer Controller** | `kube-system` | chart `3.7.1` | `clusterName: ec2-kubeadm`, `replicaCount: 1`, `defaultTargetType: instance`, `createIngressClassResource: true`, `defaultTags`; región y VPC detectadas por IMDS; requests `100m/128Mi`, limit `256Mi` | Política `ec2-kubeadm-AWSLoadBalancerControllerIAMPolicy` (`infra/iam/aws-load-balancer-controller-policy.json`). Nodos con `spec.providerID` |
 | **External Secrets Operator** | `external-secrets` | chart `2.15.0` | `installCRDs: true`, sin anotación IRSA; requests `50m/64Mi` (controller), `25m/32Mi` (webhook, cert-controller) | Política `ec2-kubeadm-ExternalSecretsIAMPolicy` (`infra/iam/external-secrets-policy.json`) |
 | **Amazon EBS CSI Driver** | `kube-system` | chart `2.70.0` | `controller.replicaCount: 1`, `k8sTagClusterId: ec2-kubeadm`, `extraVolumeTags.project`, `node.tolerateAllTaints: true`, `storageClasses: []` | `AmazonEBSCSIDriverPolicy` (gestionada por AWS) |
+| **Gateway API CRDs** | clúster | `v1.7.0` (standard) | `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, `BackendTLSPolicy`, `ListenerSet`, `TCPRoute`, `TLSRoute`, `UDPRoute` + `ValidatingAdmissionPolicy safe-upgrades` (`platform/gateway-api/standard-install-v1.7.0.yaml`) | — |
+| **Traefik** (implementación Gateway API) | `traefik` | chart `43.2.0` (Traefik `v3.8.1`) | `replicas: 2`, solo el proveedor `kubernetesGateway`, `GatewayClass traefik`, `Gateway public-gateway` (listener `web` :8000 HTTP, `namespacePolicy` por etiqueta `gateway-access: public`), Service :80 → :8000 como NLB `internet-facing`, `instance`, subred `subnet-02317cc49500f6b41`; PDB `maxUnavailable: 1`; requests `100m/64Mi`, limit `256Mi` | NLB creado por el AWS LB Controller |
 | **StorageClass `gp3`** | clúster | — | Default, `ebs.csi.aws.com`, `gp3`, `ext4`, cifrado, `Delete`, expansible, `WaitForFirstConsumer` (`platform/cluster-config/storageclass-gp3.yaml`) | EBS CSI Driver |
 | **ClusterSecretStore `aws-secrets-manager`** | clúster | `external-secrets.io/v1` | `SecretsManager`, `region: eu-west-1`, limitado a los 3 namespaces de demo | ESO |
 
@@ -195,7 +209,8 @@ flowchart LR
 | `pacman` | `pacman` | `quay.io/jpacker/nodejs-pacman-app@sha256:b9dfb6a3…fa4c` | 2 | `50m/64Mi` → `200m/256Mi` | solo amd64 |
 | `mongo` | `pacman` | `mongo:5.0` | 1 (`Recreate`) | `100m/256Mi` → `500m/512Mi` | amd64, arm64 |
 
-Por aplicación hay dos `Service`: `<app>` (`ClusterIP`, 8080) y `<app>-public` (NLB, 80 → `http`).
+Cada aplicación tiene un `Service` `ClusterIP` (`<app>`, 8080) y un `HTTPRoute` (`<app>`) adjunto a
+`traefik/public-gateway`. Su namespace lleva la etiqueta `gateway-access: public`.
 Todas usan `imagePullPolicy: IfNotPresent`, *probes*, `nodeSelector kubernetes.io/os: linux` y un
 `ServiceAccount` dedicado sin token montado. `httpd-demo`, `guestbook` y `pacman` tienen
 `PodDisruptionBudget` (`maxUnavailable: 1`) y *topology spread* por zona y nodo (`ScheduleAnyway`).
@@ -209,23 +224,31 @@ Todas usan `imagePullPolicy: IfNotPresent`, *probes*, `nodeSelector kubernetes.i
 | Elemento | Valor / configuración |
 |---|---|
 | VPC | `vpc-0b3ae8c11f347fef6` (`VPC_ID` en `installation.sh`) |
-| Subred pública (NLB, bastion) | `subnet-02317cc49500f6b41`, ruta `0.0.0.0/0` → Internet Gateway (`installation.sh` lo valida) |
+| Subred pública (NLB del Gateway, bastion) | `subnet-02317cc49500f6b41`, ruta `0.0.0.0/0` → Internet Gateway (`installation.sh` lo valida) |
 | Nodos | Subred privada con salida a Internet (imágenes, charts, GitHub) |
 | CNI | Cilium en modo VXLAN. Pool de pods por defecto `10.0.0.0/8` (`/24` por nodo) |
 | Security group de nodos | `installation.sh` añade una regla **autorreferenciada** (todo el tráfico entre nodos del mismo SG): kubelet `10250`, VXLAN `8472/udp`, DNS y webhooks |
 | DNS del clúster | CoreDNS reenvía a `169.254.169.253` (Amazon DNS). El resolver `10.0.0.2` de la VPC cae dentro del CIDR de pods de un nodo y no es alcanzable |
 
-Anotaciones del `Service <app>-public`:
+Punto de entrada único: `Service traefik/traefik` (values de Traefik):
 
-| Anotación | Valor |
+| Anotación / campo | Valor |
 |---|---|
 | `service.beta.kubernetes.io/aws-load-balancer-type` | `external` |
 | `service.beta.kubernetes.io/aws-load-balancer-scheme` | `internet-facing` |
 | `service.beta.kubernetes.io/aws-load-balancer-nlb-target-type` | `instance` |
 | `service.beta.kubernetes.io/aws-load-balancer-subnets` | `subnet-02317cc49500f6b41` |
-| `service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol` / `-path` | `HTTP` / `/` |
-| `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags` | `app=<app>,project=eks-gitops-app` |
+| `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags` | `app=traefik-gateway,project=eks-gitops-app` |
 | `spec.loadBalancerClass` | `service.k8s.aws/nlb` |
+| Puertos | `80` (NLB) → `8000` (entrypoint `web` de Traefik) |
+
+Enrutado L7 (Gateway API):
+
+| Objeto | Namespace | Función |
+|---|---|---|
+| `GatewayClass traefik` | clúster | Controlador Traefik |
+| `Gateway public-gateway` | `traefik` | Listener `web` HTTP :8000; `allowedRoutes.namespaces.from: Selector` (`gateway-access: public`) |
+| `HTTPRoute httpd-demo` / `pacman` / `guestbook` | namespace de cada app | `/<app>` → `301 /<app>/`; `/<app>/*` → `URLRewrite` a `/` → `Service <app>:8080` |
 
 El controlador identifica las instancias destino por `spec.providerID`
 (`aws:///<az>/<instance-id>`), que `installation.sh` asigna a cada nodo. kubeadm no lo rellena.
