@@ -433,7 +433,7 @@ Traefik.
 | `GET /guestbook/` | `guestbook` · PathPrefix | `Service guestbook:8080 GET /` |
 | `GET /` o cualquier otra ruta | — | `404` (Traefik) |
 
-URLs del despliegue actual: `http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/<app>/`.
+URLs del despliegue actual: `http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/<app>/`.
 
 ### 6.6 Estado del `HTTPRoute`
 

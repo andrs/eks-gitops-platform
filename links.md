@@ -1,21 +1,21 @@
 # 🔗 Links
 
 > All applications sit behind **one load balancer** (NLB → Traefik Gateway API → `HTTPRoute` per app).
-> Gateway hostname: `k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com`
+> Gateway hostname: `k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com`
 
 ## 🚀 Applications
 
 | App | URL | Notes |
 |---|---|---|
-| 🌐 httpd-demo | http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/httpd-demo/ | nginx web server |
-| 👾 pacman | http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/pacman/ | Game; scores stored in MongoDB |
-| 📒 guestbook | http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/guestbook/ | Frontend + Redis |
+| 🌐 httpd-demo | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/httpd-demo/ | nginx web server |
+| 👾 pacman | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/pacman/ | Game; scores stored in MongoDB |
+| 📒 guestbook | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/guestbook/ | Frontend + Redis |
 
 ### API endpoints
 
 | Endpoint | URL |
 |---|---|
-| Pacman high scores (JSON) | http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/pacman/highscores/list |
+| Pacman high scores (JSON) | http://k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com/pacman/highscores/list |
 
 > 💡 Keep the trailing `/`. Without it (`/pacman`), the gateway answers `301` and redirects to `/pacman/`.
 > Any other path (`/`, `/foo`) returns `404`.
@@ -51,6 +51,9 @@ kubectl -n argocd port-forward svc/argocd-server 8080:443
 | Arquitectura | [strategy/arquitectura.md](strategy/arquitectura.md) |
 | Gateway API, Traefik y NLB | [strategy/gateway-api-traefik-nlb.md](strategy/gateway-api-traefik-nlb.md) |
 | Componentes AWS | [strategy/componentes-aws.md](strategy/componentes-aws.md) |
+| Kustomize | [strategy/kustomize.md](strategy/kustomize.md) |
+| Flujo de Argo CD | [strategy/flujo-argocd.md](strategy/flujo-argocd.md) |
+| Runner self-hosted | [strategy/runner-github-actions.md](strategy/runner-github-actions.md) |
 | Despliegue | [strategy/despliegue.md](strategy/despliegue.md) |
 | GitHub Actions | [github-actions.md](github-actions.md) |
 
@@ -67,7 +70,7 @@ kubectl -n argocd port-forward svc/argocd-server 8080:443
 ## 🧪 Quick check
 
 ```bash
-GW=k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com
+GW=k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com
 for app in httpd-demo pacman guestbook; do
   echo "$app: $(curl -s -o /dev/null -w '%{http_code}' http://$GW/$app/)"
 done

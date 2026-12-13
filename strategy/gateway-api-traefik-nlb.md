@@ -30,7 +30,7 @@ flowchart LR
         NLB{{"NLB k8s-traefik-traefik-…<br/>internet-facing · 1 subred"}}
     end
     subgraph K8S["Clúster (EC2)"]
-        NP["NodePort 31571<br/>(nodo worker)"] --> KP[kube-proxy]
+        NP["NodePort 31320<br/>(nodo worker)"] --> KP[kube-proxy]
         KP --> TR["Pod Traefik :8000<br/>(implementación de Gateway API)"]
         TR -->|"Gateway public-gateway<br/>listener web"| RT{"HTTPRoute<br/>¿qué prefijo?"}
         RT -->|"/httpd-demo/*"| A1[Service httpd-demo:8080]
@@ -41,7 +41,7 @@ flowchart LR
 ```
 
 1. El **NLB** recibe la conexión TCP en el puerto 80. No inspecciona HTTP: reenvía bytes a un nodo
-   registrado, en el NodePort `31571` del `Service traefik/traefik`.
+   registrado, en el NodePort `31320` del `Service traefik/traefik`.
 2. `kube-proxy` entrega la conexión a un pod de **Traefik** (puerto `8000`, entrypoint `web`).
 3. Traefik lee la petición HTTP y la compara con los **`HTTPRoute`** adjuntos al `Gateway
    public-gateway`: redirige `/pacman` → `/pacman/` y reescribe `/pacman/x` → `/x`.
@@ -130,7 +130,7 @@ controla el punto de entrada (`Gateway`) y quién puede usarlo (etiqueta `gatewa
 - Se indicó usar **exclusivamente** la subred pública del bastion. No se crearon subredes nuevas ni se
   modificó el enrutamiento de la VPC.
 - Con una sola AZ, AWS no permite crear un ALB. El NLB sí se puede crear en una única subred, y así
-  está desplegado (`k8s-traefik-traefik-c6348a3ec5`, tipo `network`, subred
+  está desplegado (`k8s-traefik-traefik-1fa30eb72b`, tipo `network`, subred
   `subnet-02317cc49500f6b41`).
 
 ### 3.2 Motivo de diseño: el L7 ya lo hace Traefik
@@ -194,6 +194,6 @@ kubectl -n traefik get deploy,svc traefik
 
 # AWS LB Controller: el NLB creado
 kubectl -n kube-system logs deploy/aws-load-balancer-controller | grep -i traefik | tail -5
-aws elbv2 describe-load-balancers --names k8s-traefik-traefik-c6348a3ec5 \
+aws elbv2 describe-load-balancers --names k8s-traefik-traefik-1fa30eb72b \
   --query 'LoadBalancers[0].[Type,Scheme,AvailabilityZones[].SubnetId]'
 ```

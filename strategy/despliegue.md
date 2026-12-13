@@ -427,7 +427,7 @@ Resultado validado en el despliegue actual:
 | `/`, `/unknown` | `404` |
 
 Todos los `HTTPRoute` con `Accepted=True` y `ResolvedRefs=True`. Un único load balancer en AWS
-(`k8s-traefik-traefik-c6348a3ec5`, tipo `network`).
+(`k8s-traefik-traefik-1fa30eb72b`, tipo `network`).
 
 ### 6.4 Rollback de rutas
 

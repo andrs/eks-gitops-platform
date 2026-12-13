@@ -11,7 +11,7 @@
 ```mermaid
 flowchart LR
     U([Internet]) --> IGW[Internet Gateway]
-    IGW --> NLB{{"Elastic Load Balancing<br/>NLB k8s-traefik-traefik-c6348a3ec5"}}
+    IGW --> NLB{{"Elastic Load Balancing<br/>NLB k8s-traefik-traefik-1fa30eb72b"}}
     subgraph VPC["Amazon VPC vpc-0b3ae8c11f347fef6"]
         subgraph PUB["Subred pública subnet-02317cc49500f6b41 (eu-west-1a)"]
             NLB
@@ -24,8 +24,8 @@ flowchart LR
         end
         S3E[VPC endpoint S3 · Gateway]
     end
-    NLB -->|TCP 31571| WK
-    WK --> EBS[(EBS gp3 5 GiB<br/>vol-0ccf7992ccf66d63c)]
+    NLB -->|TCP 31320| WK
+    WK --> EBS[(EBS gp3 5 GiB<br/>vol-0f40b34bf6b5a60e5)]
     CP & WK -->|salida| NAT --> IGW
     CP & WK -.->|IMDS · instance profile| IAM[IAM ec2-kubeadm-node-role]
     IAM -.-> STS[AWS STS]
@@ -92,9 +92,9 @@ Ajustes aplicados por `installation.sh` a los nodos del clúster:
 | Security Group | ID | Creado por | Función |
 |---|---|---|---|
 | `k8s-instance-sg` | `sg-05cd02b12c3b34c7d` | Existente | SG de los nodos. Permite `6443` y `22` desde la VPC |
-| └ Regla nodo-a-nodo | `sgr-071979febb117502e` | `installation.sh` | Todo el tráfico **entre miembros del mismo SG**: kubelet `10250`, Cilium VXLAN `8472/udp`, DNS, webhooks |
-| `k8s-traefik-traefik-7875570a3d` | `sg-0d0c3fc379590f4af` | AWS LB Controller | SG *frontend* del NLB: admite TCP `80` desde Internet |
-| `k8s-traffic-ec2kubeadm-78cedfbb5c` | `sg-00b5298a92a81246a` | AWS LB Controller | SG *backend* compartido: el controlador añade reglas en el SG de nodos para que el NLB alcance el NodePort |
+| └ Regla nodo-a-nodo | `sgr-004ac599251bcb007` | `installation.sh` | Todo el tráfico **entre miembros del mismo SG**: kubelet `10250`, Cilium VXLAN `8472/udp`, DNS, webhooks |
+| `k8s-traefik-traefik-91cfbde1f7` | `sg-0cbad62e03b0b983b` | AWS LB Controller | SG *frontend* del NLB: admite TCP `80` desde Internet |
+| `k8s-traffic-ec2kubeadm-78cedfbb5c` | `sg-01b37b7480ad3ff5d` | AWS LB Controller | SG *backend* compartido: el controlador añade reglas en el SG de nodos para que el NLB alcance el NodePort |
 
 ---
 
@@ -103,13 +103,13 @@ Ajustes aplicados por `installation.sh` a los nodos del clúster:
 | Componente | Valor |
 |---|---|
 | Tipo | **Network Load Balancer** (`network`) |
-| Nombre | `k8s-traefik-traefik-c6348a3ec5` |
-| DNS | `k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com` |
+| Nombre | `k8s-traefik-traefik-1fa30eb72b` |
+| DNS | `k8s-traefik-traefik-1fa30eb72b-1371d21b6cfe83e2.elb.eu-west-1.amazonaws.com` |
 | Esquema | `internet-facing` |
 | Subred | `subnet-02317cc49500f6b41` (única AZ: `eu-west-1a`) |
 | Listener | `TCP :80` |
-| Target group | `k8s-traefik-traefik-8797028ce8`, `TCP :31571`, `target-type: instance`, health check `TCP` |
-| Destino registrado | `i-07003087f1d840ef9:31571` (worker), `healthy` |
+| Target group | `k8s-traefik-traefik-b2b78d24bd`, `TCP :31320`, `target-type: instance`, health check `TCP` |
+| Destino registrado | `i-07003087f1d840ef9:31320` (worker), `healthy` |
 | Gestionado por | AWS Load Balancer Controller (chart `3.7.1`) a partir del `Service traefik/traefik` |
 | Etiquetas | `app=traefik-gateway`, `project=eks-gitops-app`, `managed-by=argocd`, `gitops-repo=eks-gitops-platform`, `elbv2.k8s.aws/cluster=ec2-kubeadm` |
 
@@ -123,7 +123,7 @@ para la decisión NLB vs ALB.
 
 | Volumen | ID | Tipo | Tamaño | Cifrado | Adjunto a | Origen |
 |---|---|---|---|---|---|---|
-| Datos de MongoDB (PVC `pacman/mongo-storage`) | `vol-0ccf7992ccf66d63c` | `gp3` | 5 GiB | Sí (`alias/aws/ebs`) | worker, `/dev/xvdaa` | EBS CSI Driver (`StorageClass gp3`, `WaitForFirstConsumer`) |
+| Datos de MongoDB (PVC `pacman/mongo-storage`) | `vol-0f40b34bf6b5a60e5` | `gp3` | 5 GiB | Sí (`alias/aws/ebs`) | worker, `/dev/xvdaa` | EBS CSI Driver (`StorageClass gp3`, `WaitForFirstConsumer`) |
 | Raíz control-plane | `vol-0bcbaf62afb979e49` | `gp3` | 100 GiB | — | control-plane, `/dev/sda1` | Existente |
 | Raíz worker | `vol-01ef10e9627751de0` | `gp3` | 100 GiB | — | worker, `/dev/sda1` | Existente |
 
@@ -209,8 +209,8 @@ aws ec2 describe-instances --instance-ids i-0d12eb1b7c6bcc2f6 i-07003087f1d840ef
   --query 'Reservations[].Instances[].[InstanceId,InstanceType,PrivateIpAddress,IamInstanceProfile.Arn,MetadataOptions.HttpPutResponseHopLimit]' --output table
 
 # NLB, listener, target group y salud de destinos
-aws elbv2 describe-load-balancers --names k8s-traefik-traefik-c6348a3ec5 --output table
-TG=$(aws elbv2 describe-target-groups --names k8s-traefik-traefik-8797028ce8 --query 'TargetGroups[0].TargetGroupArn' --output text)
+aws elbv2 describe-load-balancers --names k8s-traefik-traefik-1fa30eb72b --output table
+TG=$(aws elbv2 describe-target-groups --names k8s-traefik-traefik-b2b78d24bd --query 'TargetGroups[0].TargetGroupArn' --output text)
 aws elbv2 describe-target-health --target-group-arn "$TG" --output table
 
 # Volumen EBS de MongoDB
