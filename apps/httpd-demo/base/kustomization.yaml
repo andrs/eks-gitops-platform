@@ -10,6 +10,12 @@ resources:
   - deployment.yaml
   - service.yaml
 
+# Single place for the nginx version of httpd-demo. The Deployment keeps only the image
+# name; Kustomize writes the tag at build time (images transformer).
+images:
+  - name: docker.io/nginxinc/nginx-unprivileged
+    newTag: 1.31.7-alpine
+
 labels:
   - pairs:
       app.kubernetes.io/part-of: demo-apps
