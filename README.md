@@ -424,7 +424,7 @@ DRY_RUN=server ./scripts/validate.sh  # server-side dry-run against the current 
 
 | App | Components | Image(s) | Arch | Notes |
 |---|---|---|---|---|
-| `httpd-demo` | web server ×2 | `nginxinc/nginx-unprivileged:1.29-alpine` | amd64 / arm64 | PSA `restricted` |
+| `httpd-demo` | web server ×2 | `nginxinc/nginx-unprivileged:1.31.7-alpine` | amd64 / arm64 | PSA `restricted` |
 | `pacman` | game ×2 + MongoDB | `quay.io/jpacker/nodejs-pacman-app@sha256:b9df…`, `mongo:5.0` | amd64 (pacman) | EBS gp3 PVC, ExternalSecret |
 | `guestbook` | frontend ×2 + Redis leader + 2 followers | `nginx-unprivileged`, `redis:7.2-alpine`, `gb-redis-follower:v2` | amd64 (follower) | – |
 
