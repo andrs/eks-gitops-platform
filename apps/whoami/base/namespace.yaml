@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: whoami
+  labels:
+    app.kubernetes.io/name: whoami
+    # Pod Security Admission
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    description: "whoami - echoes the HTTP request it receives (Gateway API routing demo)"

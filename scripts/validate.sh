@@ -17,7 +17,7 @@ while IFS= read -r k; do
 done < <(find "$ROOT/apps" "$ROOT/argocd" "$ROOT/clusters" "$ROOT/platform" -name kustomization.yaml | sort)
 
 echo "== kubectl apply --dry-run=$DRY_RUN (built-in kinds only)"
-for target in httpd-demo:eks guestbook:eks pacman:eks httpd-demo:ec2-kubeadm guestbook:ec2-kubeadm pacman:ec2-kubeadm; do
+for target in httpd-demo:eks guestbook:eks pacman:eks httpd-demo:ec2-kubeadm guestbook:ec2-kubeadm pacman:ec2-kubeadm whoami:eks whoami:ec2-kubeadm; do
   app="${target%%:*}"; ov="${target##*:}"
   f="$OUT/apps_${app}_overlays_${ov}.yaml"
   python3 -I - "$f" "$DRY_RUN" > "$OUT/$app-$ov-builtin.yaml" <<'PY'

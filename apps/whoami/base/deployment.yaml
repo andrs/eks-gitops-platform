@@ -1,0 +1,62 @@
+# traefik/whoami: static Go binary (FROM scratch), multi-arch (amd64/arm64), listens on 8080
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whoami
+  labels:
+    app: whoami
+    app.kubernetes.io/name: whoami
+    app.kubernetes.io/component: web-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: whoami
+  template:
+    metadata:
+      labels:
+        app: whoami
+        app.kubernetes.io/name: whoami
+        app.kubernetes.io/component: web-server
+    spec:
+      serviceAccountName: whoami
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: whoami
+          image: docker.io/traefik/whoami:v1.11.0
+          imagePullPolicy: IfNotPresent
+          args: ["--port", "8080", "--name", "whoami"]
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+              name: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: "16Mi"
+              cpu: "10m"
+            limits:
+              memory: "32Mi"
+              cpu: "50m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
