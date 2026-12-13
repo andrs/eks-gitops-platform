@@ -1,0 +1,269 @@
+# Arquitectura técnica: GitOps sobre Kubernetes en instancias EC2
+
+> **Ámbito:** rama `eks-gitops-app` de `https://github.com/andrs/eks-gitops-platform.git`.
+> Destino: clúster **Kubernetes autogestionado (kubeadm) sobre instancias EC2** en la VPC
+> `vpc-0b3ae8c11f347fef6` (región `eu-west-1`). Todo lo descrito está definido en el repositorio; las
+> rutas se indican entre `backticks`.
+
+---
+
+## 1. Visión general
+
+### 1.1 Propósito
+
+El repositorio despliega, con Argo CD y el patrón *App of Apps*, una plataforma y tres aplicaciones
+de demostración sobre un clúster Kubernetes que corre en instancias EC2. Se usan servicios nativos de
+AWS para balanceo, almacenamiento y secretos:
+
+| Capa | Componentes |
+|---|---|
+| Plataforma | AWS Load Balancer Controller, External Secrets Operator (ESO), Amazon EBS CSI Driver, `StorageClass` `gp3`, `ClusterSecretStore` de AWS Secrets Manager |
+| Aplicaciones | `httpd-demo`, `pacman` (+ MongoDB), `guestbook` (+ Redis leader/followers) |
+| Entrega | Argo CD `v3.6.6`, `installation.sh`, GitHub Actions (`.github/workflows/deploy.yaml`) |
+
+### 1.2 Diseño en EC2
+
+| Decisión | Implementación | Motivo |
+|---|---|---|
+| Raíz GitOps propia del clúster | `bootstrap/root-application-ec2-kubeadm.yaml` → `clusters/ec2-kubeadm/` | Reutiliza `argocd/` y aplica parches específicos para EC2 |
+| Overlay de workloads | `apps/*/overlays/ec2-kubeadm` (incluye `../eks`, la capa común de AWS) | Hereda almacenamiento `gp3`, `ExternalSecret`, *scheduling* y PDB |
+| Exposición con **NLB** | `Service <app>-public` `type: LoadBalancer` en la subred pública `subnet-02317cc49500f6b41` | Solo hay una subred pública (una AZ), y un ALB exige dos AZ |
+| Destinos `instance` (NodePort) | `nlb-target-type: instance`, `defaultTargetType: instance` | Las IP de pod (Cilium, overlay VXLAN) no son enrutables en la VPC |
+| Credenciales AWS por **instance profile** | Rol `ec2-kubeadm-node-role` asociado a los nodos | kubeadm no tiene emisor OIDC de EKS, así que no hay IRSA |
+| EBS CSI Driver por Helm | `clusters/ec2-kubeadm/aws-ebs-csi-driver.yaml` (chart `2.70.0`) | No existe el add-on gestionado |
+
+---
+
+## 2. Flujos de la aplicación
+
+### 2.1 Tráfico de usuario
+
+```mermaid
+flowchart LR
+    U([Usuario / navegador]) -->|HTTP :80| N1 & N2 & N3
+    subgraph PUB["Subred pública subnet-02317cc49500f6b41 (eu-west-1a)"]
+        N1{{NLB httpd-demo-public}}
+        N2{{NLB pacman-public}}
+        N3{{NLB guestbook-public}}
+    end
+    subgraph NODES["Nodos EC2 (subred privada)"]
+        NP1[NodePort] --> H[httpd-demo ×2 :8080]
+        NP2[NodePort] --> P[pacman ×2 :8080] -->|27017| M[(mongo)]
+        NP3[NodePort] --> G[guestbook ×2 :8080]
+        RF[redis-follower ×2] -->|6379| RL[(redis-leader)]
+    end
+    N1 --> NP1
+    N2 --> NP2
+    N3 --> NP3
+```
+
+1. Cada aplicación tiene su propio NLB *internet-facing* (puerto 80), creado por el AWS Load Balancer
+   Controller a partir del `Service <app>-public`
+   (`apps/<app>/overlays/ec2-kubeadm/service-public.yaml`).
+2. El NLB envía el tráfico al **NodePort** de las instancias registradas (`target-type: instance`).
+   `kube-proxy` lo reenvía al puerto `http` (8080) de los pods.
+3. Health check del NLB: `HTTP` en `/`.
+4. `pacman` persiste las puntuaciones en MongoDB (`MONGO_SERVICE_HOST=mongo`, puerto `27017`, base
+   `pacman`).
+5. En `guestbook`, el frontend es `nginx-unprivileged`. `redis-follower` resuelve el leader por DNS
+   (`GET_HOSTS_FROM=dns`).
+
+### 2.2 Secretos
+
+```mermaid
+flowchart LR
+    SM[(AWS Secrets Manager<br/>eks-gitops-app/pacman/mongodb)] -->|GetSecretValue<br/>instance profile vía IMDS| ESO[External Secrets Operator]
+    ESO --> CSS[ClusterSecretStore aws-secrets-manager<br/>region eu-west-1]
+    CSS --> ES[ExternalSecret pacman-mongodb<br/>refresh 1h · sync-wave -1]
+    ES --> S[Secret pacman-mongodb]
+    S --> MG[mongo: usuario root + usuario app]
+    S --> PM[pacman: MONGO_AUTH_USER / MONGO_AUTH_PWD]
+    CM[ConfigMap mongo-init] --> MG
+```
+
+- `installation.sh` crea el secreto `eks-gitops-app/pacman/mongodb` con contraseñas aleatorias
+  (`openssl rand -hex 16`) y las claves `root-username`, `root-password`, `username`, `password`.
+- `ExternalSecret/pacman-mongodb` (`apps/pacman/overlays/eks/externalsecret-mongodb.yaml`) genera el
+  `Secret` `pacman-mongodb` (`creationPolicy: Owner`, `deletionPolicy: Retain`).
+- En el primer arranque, MongoDB crea el usuario root y el script `01-create-app-user.sh` crea el
+  usuario de aplicación (`readWrite` sobre `pacman`).
+
+### 2.3 Credenciales AWS de los controladores
+
+```mermaid
+flowchart LR
+    POD[Pod controlador<br/>LB Controller · EBS CSI · ESO] -->|IMDSv2 · hop limit 3| IMDS[169.254.169.254]
+    IMDS -->|credenciales temporales| ROLE[ec2-kubeadm-node-role]
+    ROLE --> API[(APIs AWS: ELBv2 / EC2 / Secrets Manager)]
+```
+
+Los pods llegan a IMDS atravesando un salto de red adicional (Cilium). Por eso `installation.sh` sube
+`HttpPutResponseHopLimit` a **3**: con 2, la respuesta del token IMDSv2 se descarta.
+
+---
+
+## 3. Diagrama de arquitectura
+
+```mermaid
+flowchart LR
+    subgraph GH["GitHub"]
+        GIT[("andrs/eks-gitops-platform<br/>rama eks-gitops-app")]
+        GHA[GitHub Actions<br/>validate / deploy]
+    end
+    subgraph HELM["Repositorios Helm"]
+        C1[eks-charts<br/>aws-load-balancer-controller 3.7.1]
+        C2[external-secrets 2.15.0]
+        C3[aws-ebs-csi-driver 2.70.0]
+    end
+
+    subgraph AWS["AWS · eu-west-1 · VPC vpc-0b3ae8c11f347fef6"]
+        subgraph PUB["Subred pública subnet-02317cc49500f6b41"]
+            BAS[Bastion<br/>kubectl · aws · runner self-hosted]
+            NLB{{3 × NLB internet-facing}}
+        end
+        IAM[IAM: instance profile<br/>ec2-kubeadm-node-role]
+        SM[(Secrets Manager)]
+        EBS[(EBS gp3 cifrado)]
+
+        subgraph K8S["Clúster kubeadm en EC2 (subred privada, Cilium)"]
+            subgraph ARGO["ns argocd"]
+                ROOT[demo-apps-root] --> PRJ[AppProjects]
+                ROOT --> PAPPS[Applications plataforma]
+                ROOT --> AS[ApplicationSet demo-apps]
+            end
+            LBC[AWS LB Controller<br/>kube-system]
+            CSI[EBS CSI Driver<br/>kube-system]
+            ESO[External Secrets<br/>external-secrets]
+            SC[StorageClass gp3]
+            CSS[ClusterSecretStore]
+            subgraph WL["Workloads"]
+                HD[httpd-demo]
+                PM[pacman + mongo]
+                GB[guestbook + redis]
+            end
+        end
+    end
+
+    GHA -->|deploy job| BAS
+    BAS -->|kubectl :6443| K8S
+    GIT -->|pull| ROOT
+    PAPPS -->|Helm + $values| C1 & C2 & C3
+    PAPPS --> LBC & CSI & ESO & SC & CSS
+    AS -->|apps/*/overlays/ec2-kubeadm| HD & PM & GB
+    LBC & CSI & ESO -.->|IMDS| IAM
+    LBC -->|crea| NLB
+    NLB -->|NodePort| HD & PM & GB
+    ESO -->|GetSecretValue| SM
+    PM -->|PVC mongo-storage| SC --> CSI -->|CreateVolume / Attach| EBS
+```
+
+---
+
+## 4. Componentes
+
+### 4.1 Objetos de Argo CD
+
+| Objeto | Origen | Rol |
+|---|---|---|
+| `Application/demo-apps-root` | `bootstrap/root-application-ec2-kubeadm.yaml` | Raíz; `path: clusters/ec2-kubeadm`, auto-sync (`prune`, `selfHeal`) |
+| `AppProject/platform` | `argocd/projects/platform.yaml` + parche en `clusters/ec2-kubeadm` | Fuentes: repo Git, `eks-charts`, `external-secrets`, `aws-ebs-csi-driver`. Destinos `kube-system` y `external-secrets`. Recursos de clúster sin restricción |
+| `AppProject/demo-apps` | `argocd/projects/demo-apps.yaml` | Solo el repo Git. Destinos `httpd-demo`, `pacman`, `guestbook`. Único recurso de clúster: `Namespace` |
+| `Application/aws-load-balancer-controller` | `argocd/platform/…` + parche de values | values `platform/helm-values/ec2-kubeadm/aws-load-balancer-controller.yaml`, wave `-10` |
+| `Application/external-secrets` | `argocd/platform/…` + parche de values | values `platform/helm-values/ec2-kubeadm/external-secrets.yaml`, wave `-10` |
+| `Application/aws-ebs-csi-driver` | `clusters/ec2-kubeadm/aws-ebs-csi-driver.yaml` | values `platform/helm-values/ec2-kubeadm/aws-ebs-csi-driver.yaml`, wave `-10` |
+| `Application/eks-cluster-config` | `argocd/platform/…` + parche de `path` | `platform/cluster-config-ec2-kubeadm`, wave `-5` |
+| `ApplicationSet/demo-apps` | `argocd/workloads/…` + parche | Directorios `apps/*/overlays/ec2-kubeadm`, etiqueta `cluster: ec2-kubeadm`, wave `10` |
+
+### 4.2 Add-ons de plataforma
+
+| Componente | Namespace | Versión | Configuración (values `ec2-kubeadm`) | Dependencia AWS |
+|---|---|---|---|---|
+| **AWS Load Balancer Controller** | `kube-system` | chart `3.7.1` | `clusterName: ec2-kubeadm`, `replicaCount: 1`, `defaultTargetType: instance`, `createIngressClassResource: true`, `defaultTags`; región y VPC detectadas por IMDS; requests `100m/128Mi`, limit `256Mi` | Política `ec2-kubeadm-AWSLoadBalancerControllerIAMPolicy` (`infra/iam/aws-load-balancer-controller-policy.json`). Nodos con `spec.providerID` |
+| **External Secrets Operator** | `external-secrets` | chart `2.15.0` | `installCRDs: true`, sin anotación IRSA; requests `50m/64Mi` (controller), `25m/32Mi` (webhook, cert-controller) | Política `ec2-kubeadm-ExternalSecretsIAMPolicy` (`infra/iam/external-secrets-policy.json`) |
+| **Amazon EBS CSI Driver** | `kube-system` | chart `2.70.0` | `controller.replicaCount: 1`, `k8sTagClusterId: ec2-kubeadm`, `extraVolumeTags.project`, `node.tolerateAllTaints: true`, `storageClasses: []` | `AmazonEBSCSIDriverPolicy` (gestionada por AWS) |
+| **StorageClass `gp3`** | clúster | — | Default, `ebs.csi.aws.com`, `gp3`, `ext4`, cifrado, `Delete`, expansible, `WaitForFirstConsumer` (`platform/cluster-config/storageclass-gp3.yaml`) | EBS CSI Driver |
+| **ClusterSecretStore `aws-secrets-manager`** | clúster | `external-secrets.io/v1` | `SecretsManager`, `region: eu-west-1`, limitado a los 3 namespaces de demo | ESO |
+
+### 4.3 Cargas de trabajo
+
+| Componente | Namespace | Imagen | Réplicas | Requests → Limits | Arquitectura |
+|---|---|---|---|---|---|
+| `httpd-demo` | `httpd-demo` | `nginxinc/nginx-unprivileged:1.29-alpine` | 2 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
+| `guestbook` | `guestbook` | `nginxinc/nginx-unprivileged:1.29-alpine` | 2 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
+| `redis-leader` | `guestbook` | `redis:7.2-alpine` | 1 | `50m/64Mi` → `100m/128Mi` | amd64, arm64 |
+| `redis-follower` | `guestbook` | `gcr.io/google_samples/gb-redis-follower:v2` | 2 | `50m/64Mi` → `100m/128Mi` | solo amd64 |
+| `pacman` | `pacman` | `quay.io/jpacker/nodejs-pacman-app@sha256:b9dfb6a3…fa4c` | 2 | `50m/64Mi` → `200m/256Mi` | solo amd64 |
+| `mongo` | `pacman` | `mongo:5.0` | 1 (`Recreate`) | `100m/256Mi` → `500m/512Mi` | amd64, arm64 |
+
+Por aplicación hay dos `Service`: `<app>` (`ClusterIP`, 8080) y `<app>-public` (NLB, 80 → `http`).
+Todas usan `imagePullPolicy: IfNotPresent`, *probes*, `nodeSelector kubernetes.io/os: linux` y un
+`ServiceAccount` dedicado sin token montado. `httpd-demo`, `guestbook` y `pacman` tienen
+`PodDisruptionBudget` (`maxUnavailable: 1`) y *topology spread* por zona y nodo (`ScheduleAnyway`).
+
+---
+
+## 5. Redes, seguridad y almacenamiento
+
+### 5.1 Red
+
+| Elemento | Valor / configuración |
+|---|---|
+| VPC | `vpc-0b3ae8c11f347fef6` (`VPC_ID` en `installation.sh`) |
+| Subred pública (NLB, bastion) | `subnet-02317cc49500f6b41`, ruta `0.0.0.0/0` → Internet Gateway (`installation.sh` lo valida) |
+| Nodos | Subred privada con salida a Internet (imágenes, charts, GitHub) |
+| CNI | Cilium en modo VXLAN. Pool de pods por defecto `10.0.0.0/8` (`/24` por nodo) |
+| Security group de nodos | `installation.sh` añade una regla **autorreferenciada** (todo el tráfico entre nodos del mismo SG): kubelet `10250`, VXLAN `8472/udp`, DNS y webhooks |
+| DNS del clúster | CoreDNS reenvía a `169.254.169.253` (Amazon DNS). El resolver `10.0.0.2` de la VPC cae dentro del CIDR de pods de un nodo y no es alcanzable |
+
+Anotaciones del `Service <app>-public`:
+
+| Anotación | Valor |
+|---|---|
+| `service.beta.kubernetes.io/aws-load-balancer-type` | `external` |
+| `service.beta.kubernetes.io/aws-load-balancer-scheme` | `internet-facing` |
+| `service.beta.kubernetes.io/aws-load-balancer-nlb-target-type` | `instance` |
+| `service.beta.kubernetes.io/aws-load-balancer-subnets` | `subnet-02317cc49500f6b41` |
+| `service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol` / `-path` | `HTTP` / `/` |
+| `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags` | `app=<app>,project=eks-gitops-app` |
+| `spec.loadBalancerClass` | `service.k8s.aws/nlb` |
+
+El controlador identifica las instancias destino por `spec.providerID`
+(`aws:///<az>/<instance-id>`), que `installation.sh` asigna a cada nodo. kubeadm no lo rellena.
+
+> ⚠️ **Riesgo conocido:** el pool de pods de Cilium (`10.0.0.0/8`) se solapa con la VPC
+> (`10.0.0.0/16`). Los pods no alcanzan IP de la VPC que coincidan con el `/24` de pods de algún nodo.
+> Para un clúster de larga vida conviene reinstalar Cilium con un pool que no se solape.
+
+### 5.2 Almacenamiento
+
+| Recurso | Definición |
+|---|---|
+| `PVC mongo-storage` | `ReadWriteOnce`, `gp3`, `5Gi` (base `1Gi` + parche `mongodb-pvc-gp3-patch.yaml`) |
+| `StorageClass gp3` | EBS cifrado, expansible, `reclaimPolicy: Delete`, `WaitForFirstConsumer` |
+| `Deployment mongo` | `strategy: Recreate`; monta `/data/db` (PVC) e `/docker-entrypoint-initdb.d` (`ConfigMap mongo-init`) |
+| Redis | `emptyDir` (efímero) |
+
+El volumen EBS se crea en la AZ del nodo donde se programa `mongo` y se adjunta a esa instancia EC2.
+
+### 5.3 Identidad y permisos
+
+| Identidad | Ámbito | Permisos |
+|---|---|---|
+| Instance profile `ec2-kubeadm-node-role` (todos los nodos) | Cualquier pod con acceso a IMDS | `ec2-kubeadm-AWSLoadBalancerControllerIAMPolicy`, `ec2-kubeadm-ExternalSecretsIAMPolicy` (lectura de `secret:eks-gitops-app/*`), `AmazonEBSCSIDriverPolicy` |
+| `ServiceAccount aws-load-balancer-controller` | `kube-system` | RBAC del chart |
+| `ServiceAccount external-secrets` | `external-secrets` | RBAC del chart |
+| `ServiceAccount` `httpd-demo`, `guestbook`, `pacman`, `mongo` | namespaces de app | Sin permisos. `automountServiceAccountToken: false` |
+
+> 🔒 Sin IRSA, los permisos del *instance profile* son accesibles para **todos** los pods de los
+> nodos. Los workloads de demo no los usan, pero no existe aislamiento por pod.
+
+### 5.4 Seguridad de pods y de Argo CD
+
+| Namespace | Pod Security Admission |
+|---|---|
+| `httpd-demo` | `enforce: restricted` (nginx UID 101, `drop: ["ALL"]`) |
+| `guestbook`, `pacman` | `enforce: baseline`, `warn: restricted` (imágenes que arrancan como root) |
+
+- Todos los pods: `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`.
+- `AppProject demo-apps` impide que las aplicaciones creen recursos de clúster (CRDs, RBAC, webhooks).
+- No hay secretos en Git. Las credenciales se generan en Secrets Manager y ESO las sincroniza.
