@@ -515,3 +515,39 @@ Alternativas para que el despliegue sea completamente automático, sin acciones 
 
 Recomendación: Argo CD para la entrega, el job de GitHub solo para validar y verificar, y un runner en
 una instancia privada para `installation.sh`. El bastion queda como acceso de administración.
+
+### 7.5 ¿Por qué Traefik y qué alternativas existen?
+
+**Por qué Traefik:**
+
+- **Implementa Gateway API v1.7 (estándar)** con Traefik v3.8.1. Los manifiestos (`GatewayClass`, `Gateway`,
+  `HTTPRoute`) son objetos de Kubernetes estándar, no propios de Traefik.
+- **Un solo proxy dentro del clúster**, que recibe todo el tráfico del NLB y enruta por ruta. No depende de
+  recursos adicionales de AWS.
+- **Encaja con un NLB**: Traefik expone un Service `LoadBalancer` que el AWS Load Balancer Controller convierte
+  en un NLB con un único punto de entrada para las tres aplicaciones.
+- **Ligero** en este entorno (100m de CPU y 64Mi de memoria de request por réplica) y con un chart Helm
+  sencillo de fijar a una versión.
+- **Portabilidad**: los CRDs propios de Traefik (`IngressRoute`, `Middleware`) están desactivados, así que las
+  rutas dependen solo de Gateway API.
+
+**Por qué no un ALB:** un ALB necesita subredes públicas en al menos dos zonas, y este entorno solo tiene una
+subred pública (en `eu-west-1a`). Por eso se usa un NLB, que es de capa 4 y necesita un proxy para el enrutado
+por ruta. Ver `strategy/gateway-api-traefik-nlb.md`.
+
+**Alternativas**
+
+| Alternativa | Tipo | Ventajas | Inconvenientes | Cuándo elegirla |
+|---|---|---|---|---|
+| **Envoy Gateway** | Gateway API (Envoy, CNCF) | Muy completo en conformidad; mismo modelo que Traefik | Más piezas y configuración | Si quieres la implementación de referencia del ecosistema Envoy |
+| **NGINX Gateway Fabric** | Gateway API (NGINX) | Familiar si ya usas NGINX | Menos opciones avanzadas que Envoy | Si el equipo ya opera NGINX |
+| **Cilium Gateway API** | Gateway API integrado en Cilium | Sin pods de proxy adicionales si Cilium ya es el CNI | Requiere configuración de Cilium (p. ej. kube-proxy replacement) y afecta a la red | Si quieres reducir piezas y ya usas Cilium en profundidad |
+| **Istio** | Malla de servicios con Gateway API | mTLS y telemetría entre servicios | Pesado para un clúster de dos nodos | Si necesitas una malla de servicios |
+| **Contour** | Gateway API sobre Envoy | Sencillo y con buen soporte de Gateway API | Comunidad más pequeña | Como alternativa ligera a Envoy Gateway |
+| **Ingress controllers** (p. ej. HAProxy Ingress, ingress-nginx) | API Ingress (anterior) | Muy extendidos y conocidos | La API Ingress está congelada; conviene verificar el estado del controlador antes de elegirlo | Migraciones de sistemas existentes |
+| **Un Service `LoadBalancer` por aplicación** | Sin proxy | Muy simple | Un NLB por app (más coste), sin enrutado por ruta | Una o dos aplicaciones |
+| **AWS Load Balancer Controller con Ingress (ALB)** | Balanceador de AWS en capa 7 | TLS con ACM y enrutado sin proxy propio | Requiere dos subredes públicas en zonas distintas | Entornos EKS con dos o más zonas (es el overlay `eks` del repositorio) |
+| **AWS Load Balancer Controller con Gateway API** | Gateway API resuelto por AWS | Sin proxy propio; el balanceador lo crea AWS | Funciones detrás de feature gates en la versión usada; el NLB no enruta por ruta | Cuando el balanceador de AWS basta sin lógica de proxy |
+
+**Cómo cambiar de implementación:** como las rutas son Gateway API estándar, basta con cambiar el
+`gatewayClassName` del `Gateway` y el controlador instalado. Los `HTTPRoute` de las aplicaciones no cambian.
