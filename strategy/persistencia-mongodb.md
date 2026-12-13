@@ -144,6 +144,26 @@ crea el usuario) y ejecutar `mongorestore` con las credenciales de root.
 
 ---
 
+### 7.1 Riesgos de durabilidad
+
+Los datos **no son permanentes**. El volumen sobrevive a reinicios de pods y nodos, pero puede perderse
+o quedar inaccesible en estos casos:
+
+| Riesgo | Efecto | Cubierto hoy |
+|---|---|---|
+| Borrado del PVC, de la Application o del namespace (`cleanup.sh`, `prune`, renombrar el PVC en Git) | Con `reclaimPolicy: Delete` se borra también el volumen EBS. **Es lo que ocurrió al ejecutar `cleanup.sh`** | ❌ |
+| Fallo del volumen EBS | Pérdida de datos. Un gp3 tiene una durabilidad anual de alrededor del 99,8 %–99,9 %; la replicación es dentro de la zona | ❌ |
+| Caída de la zona `eu-west-1a` | El volumen no está disponible mientras dure la caída; sus datos pueden seguir intactos | ❌ (una sola zona) |
+| Corrupción por la aplicación o por una escritura errónea | La réplica del volumen copia también los bloques corruptos | ❌ |
+| Reinicio brusco del pod o del nodo | `mongod` recupera la base desde su journal | ✅ |
+
+Para reducir el riesgo, combinar estas medidas:
+
+1. **`reclaimPolicy: Retain`** en la StorageClass de producción: un borrado del PVC no destruye el volumen.
+2. **`mongodump` periódico** a un bucket S3 cifrado, con versionado activado.
+3. **`VolumeSnapshot`** de EBS para copias puntuales del volumen completo.
+4. **Varias zonas**, con un replica set de MongoDB (sección 7).
+
 ## 8. Verificación
 
 ```bash
