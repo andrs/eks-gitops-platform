@@ -290,3 +290,171 @@ El volumen EBS se crea en la AZ del nodo donde se programa `mongo` y se adjunta 
 - Todos los pods: `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`.
 - `AppProject demo-apps` impide que las aplicaciones creen recursos de clúster (CRDs, RBAC, webhooks).
 - No hay secretos en Git. Las credenciales se generan en Secrets Manager y ESO las sincroniza.
+
+---
+
+## 6. Enrutado HTTP con Gateway API: el objeto `HTTPRoute`
+
+### 6.1 Modelo de objetos
+
+Gateway API separa responsabilidades en tres objetos. En este repositorio cada uno tiene un dueño
+distinto:
+
+| Objeto | API | Dueño en el repo | Definido en |
+|---|---|---|---|
+| `GatewayClass traefik` | `gateway.networking.k8s.io/v1` | Plataforma (Traefik) | Chart Traefik: `gatewayClass.name: traefik` |
+| `Gateway public-gateway` (ns `traefik`) | `gateway.networking.k8s.io/v1` | Plataforma | Chart Traefik: `gateway.*` en `platform/helm-values/ec2-kubeadm/traefik.yaml` |
+| `HTTPRoute <app>` (ns de cada app) | `gateway.networking.k8s.io/v1` | Cada aplicación | `apps/<app>/overlays/ec2-kubeadm/httproute.yaml` |
+
+```mermaid
+flowchart LR
+    GC["GatewayClass traefik<br/>controller traefik.io/gateway-controller"] --> GW
+    GW["Gateway traefik/public-gateway<br/>listener web · HTTP :8000<br/>allowedRoutes: gateway-access=public"]
+    R1["HTTPRoute httpd-demo/httpd-demo"] -->|parentRefs| GW
+    R2["HTTPRoute pacman/pacman"] -->|parentRefs| GW
+    R3["HTTPRoute guestbook/guestbook"] -->|parentRefs| GW
+    R1 -->|backendRefs| S1[Service httpd-demo:8080]
+    R2 -->|backendRefs| S2[Service pacman:8080]
+    R3 -->|backendRefs| S3[Service guestbook:8080]
+    NLB{{NLB único}} --> SVC[Service traefik/traefik :80] --> GW
+```
+
+Los CRDs (`HTTPRoute`, `Gateway`, `GatewayClass`, `ReferenceGrant`, …) proceden de Gateway API
+**v1.7.0**, canal *standard* (`platform/gateway-api/standard-install-v1.7.0.yaml`). Es la versión con
+la que está compilado Traefik v3.8.1.
+
+### 6.2 El `Gateway` compartido
+
+El chart de Traefik renderiza este objeto a partir de sus values:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public-gateway
+  namespace: traefik
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: web                 # sectionName que referencian los HTTPRoute
+      port: 8000                # entrypoint "web" de Traefik (el Service publica :80 -> :8000)
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Selector        # solo namespaces con esta etiqueta pueden adjuntar rutas
+          selector:
+            matchLabels:
+              gateway-access: public
+```
+
+La etiqueta `gateway-access: public` se añade a cada namespace de aplicación con un parche del overlay
+(`apps/<app>/overlays/ec2-kubeadm/kustomization.yaml`). Al namespace `traefik` se la añade
+`managedNamespaceMetadata` de la `Application traefik`.
+
+### 6.3 Manifiesto `HTTPRoute` (ejemplo: `pacman`)
+
+`apps/pacman/overlays/ec2-kubeadm/httproute.yaml`. Los tres `HTTPRoute` son idénticos salvo el nombre
+de la aplicación:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pacman
+  namespace: pacman                       # lo fija Kustomize (namespace: pacman)
+  labels:
+    app: pacman
+    app.kubernetes.io/name: pacman
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+      namespace: traefik
+      sectionName: web
+  rules:
+    # Regla 1: /pacman (exacta) -> redirección a /pacman/
+    - matches:
+        - path:
+            type: Exact
+            value: /pacman
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /pacman/
+            statusCode: 301
+    # Regla 2: /pacman/* -> Service pacman:8080, quitando el prefijo
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /pacman/
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: pacman
+          port: 8080
+```
+
+### 6.4 Campos del `HTTPRoute`
+
+| Campo | Valor | Significado |
+|---|---|---|
+| `spec.parentRefs[].name` / `namespace` | `public-gateway` / `traefik` | Gateway al que se adjunta la ruta (entre namespaces; lo autoriza `allowedRoutes`, no hace falta `ReferenceGrant`) |
+| `spec.parentRefs[].sectionName` | `web` | Listener concreto del Gateway (HTTP :8000) |
+| `spec.hostnames` | *(sin definir)* | La ruta acepta cualquier `Host`. Se accede por el hostname del NLB |
+| `rules[0].matches[].path` | `Exact /pacman` | Petición sin barra final |
+| `rules[0].filters[RequestRedirect]` | `ReplaceFullPath /pacman/`, `301` | Redirige a la ruta con barra; sin ella, las URLs relativas (`style.css`, `highscores/list`) se resolverían contra `/` |
+| `rules[1].matches[].path` | `PathPrefix /pacman/` | Todo lo que está bajo el prefijo |
+| `rules[1].filters[URLRewrite]` | `ReplacePrefixMatch /` | `/pacman/highscores/list` → `/highscores/list` antes de enviarlo al backend |
+| `rules[1].backendRefs[]` | `Service pacman`, puerto `8080` | Destino. Mismo namespace que la ruta, sin `ReferenceGrant` |
+
+**Precedencia:** si varias reglas coinciden, Gateway API da prioridad a la coincidencia `Exact` sobre
+`PathPrefix`, y entre prefijos al más largo. Por eso `/pacman` siempre redirige y `/pacman/…` siempre
+llega al backend. Las peticiones que no coinciden con ninguna ruta (`/`, `/otra`) reciben `404` de
+Traefik.
+
+### 6.5 Tabla de enrutado efectiva
+
+| Petición al NLB | Regla | Resultado |
+|---|---|---|
+| `GET /httpd-demo` | `httpd-demo` · Exact | `301 Location: /httpd-demo/` |
+| `GET /httpd-demo/` | `httpd-demo` · PathPrefix | `Service httpd-demo:8080 GET /` |
+| `GET /pacman` | `pacman` · Exact | `301 Location: /pacman/` |
+| `GET /pacman/` | `pacman` · PathPrefix | `Service pacman:8080 GET /` |
+| `GET /pacman/highscores/list` | `pacman` · PathPrefix | `Service pacman:8080 GET /highscores/list` (JSON desde MongoDB) |
+| `POST /pacman/highscores` | `pacman` · PathPrefix | `Service pacman:8080 POST /highscores` |
+| `GET /guestbook` | `guestbook` · Exact | `301 Location: /guestbook/` |
+| `GET /guestbook/` | `guestbook` · PathPrefix | `Service guestbook:8080 GET /` |
+| `GET /` o cualquier otra ruta | — | `404` (Traefik) |
+
+URLs del despliegue actual: `http://k8s-traefik-traefik-c6348a3ec5-1b402790d206de86.elb.eu-west-1.amazonaws.com/<app>/`.
+
+### 6.6 Estado del `HTTPRoute`
+
+El controlador (Traefik) informa en `status.parents[]` de cada ruta:
+
+| Condición | Valor esperado | Si es `False` |
+|---|---|---|
+| `Accepted` | `True` | `NotAllowedByListeners` (falta la etiqueta `gateway-access: public`), `NoMatchingParent` (`sectionName` o Gateway erróneo) |
+| `ResolvedRefs` | `True` | `BackendNotFound` (Service inexistente), `RefNotPermitted` (backend en otro namespace sin `ReferenceGrant`) |
+
+En el `Gateway` deben estar `Accepted=True` y `Programmed=True`, con `status.addresses` igual al
+hostname del NLB.
+
+### 6.7 Seguridad del enrutado
+
+- Solo los namespaces etiquetados `gateway-access: public` pueden publicar rutas en el Gateway. Un
+  `HTTPRoute` en otro namespace queda `Accepted=False`.
+- Cada `HTTPRoute` solo apunta a Services de **su propio** namespace. No hay `ReferenceGrant`, así que
+  una ruta no puede exponer Services de otros namespaces.
+- El `AppProject demo-apps` permite crear `HTTPRoute` (recurso namespaced) pero no `Gateway` ni
+  `GatewayClass` en namespaces ajenos. La infraestructura de entrada pertenece al proyecto `platform`.
+- El listener es **HTTP** (sin TLS) porque el entorno no tiene dominio ni certificado. Para HTTPS se
+  añadiría un listener `HTTPS` con `certificateRefs` en los values de Traefik y `spec.hostnames` en
+  las rutas.

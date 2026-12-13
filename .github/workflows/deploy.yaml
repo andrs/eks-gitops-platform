@@ -41,7 +41,11 @@ jobs:
             echo "built $dir"
           done
           cp bootstrap/*.yaml rendered/
+          # CustomResourceDefinition objects (vendored upstream Gateway API CRDs) have no
+          # kubeconform schema; the custom resources themselves (HTTPRoute, Application, ...)
+          # are validated against the CRDs-catalog schemas below.
           kubeconform -strict -summary -output text \
+            -skip CustomResourceDefinition \
             -kubernetes-version "$KUBERNETES_VERSION" \
             -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \

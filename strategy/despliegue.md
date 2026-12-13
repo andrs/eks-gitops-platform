@@ -325,3 +325,128 @@ argocd app set pacman --sync-policy automated --self-heal --auto-prune
 Elimina las aplicaciones (y con ellas el NLB del Gateway y los volúmenes EBS), Argo CD, el rol, el instance
 profile, las políticas y la regla del SG, y programa el borrado del secreto (recuperable 7 días). Se
 conservan `spec.providerID` (inmutable), el *upstream* de CoreDNS y el hop limit de IMDS.
+
+---
+
+## 6. Gestión de rutas `HTTPRoute`
+
+Toda la entrada HTTP pasa por un único NLB → Traefik → `Gateway traefik/public-gateway`. Cada
+aplicación publica su `HTTPRoute`. El objeto se describe en detalle en
+[`arquitectura.md` §6](arquitectura.md#6-enrutado-http-con-gateway-api-el-objeto-httproute).
+
+### 6.1 Ciclo de vida GitOps de una ruta
+
+```mermaid
+flowchart LR
+    E[Editar apps/&lt;app&gt;/overlays/ec2-kubeadm/httproute.yaml] --> PR[PR → validate<br/>kubeconform valida HTTPRoute v1]
+    PR --> M[merge en eks-gitops-app]
+    M --> A[Argo CD sincroniza la Application &lt;app&gt;]
+    A --> T[Traefik recarga la ruta<br/>sin reiniciar ni tocar el NLB]
+    T --> V[status Accepted / ResolvedRefs = True]
+```
+
+Cambiar o añadir rutas **no** recrea el NLB: solo cambia la configuración de Traefik. El NLB pertenece
+al `Service traefik/traefik`, que gestiona la `Application traefik`.
+
+### 6.2 Publicar una nueva aplicación en el Gateway
+
+1. Crear `apps/<nueva>/base` y `apps/<nueva>/overlays/eks` (ver §2).
+2. Crear `apps/<nueva>/overlays/ec2-kubeadm/httproute.yaml` (copia de una existente cambiando el
+   prefijo, el nombre y `backendRefs`):
+
+   ```yaml
+   apiVersion: gateway.networking.k8s.io/v1
+   kind: HTTPRoute
+   metadata:
+     name: <nueva>
+   spec:
+     parentRefs:
+       - group: gateway.networking.k8s.io
+         kind: Gateway
+         name: public-gateway
+         namespace: traefik
+         sectionName: web
+     rules:
+       - matches: [{ path: { type: Exact, value: /<nueva> } }]
+         filters:
+           - type: RequestRedirect
+             requestRedirect:
+               path: { type: ReplaceFullPath, replaceFullPath: /<nueva>/ }
+               statusCode: 301
+       - matches: [{ path: { type: PathPrefix, value: /<nueva>/ } }]
+         filters:
+           - type: URLRewrite
+             urlRewrite:
+               path: { type: ReplacePrefixMatch, replacePrefixMatch: / }
+         backendRefs:
+           - name: <nueva>
+             port: 8080
+   ```
+
+3. Crear `apps/<nueva>/overlays/ec2-kubeadm/kustomization.yaml` con `resources: [../eks, httproute.yaml]`,
+   el parche que borra el `Ingress` y el que añade la etiqueta `gateway-access: public` al `Namespace`
+   (igual que las apps existentes).
+4. Añadir el namespace a `argocd/projects/demo-apps.yaml` (`destinations`).
+5. PR → merge. El `ApplicationSet` crea la `Application` y la ruta queda en
+   `http://<nlb>/<nueva>/`.
+
+> ⚠️ El prefijo debe ser único en el Gateway. Si dos `HTTPRoute` usan el mismo `path`, Gateway API
+> resuelve el conflicto a favor de la ruta más antigua (`creationTimestamp`) y la otra no recibe
+> tráfico para ese prefijo.
+
+> 💡 La aplicación debe usar URLs **relativas** (como `pacman`: `highscores/list`, `style.css`). Las
+> URLs absolutas (`/static/...`) saltarían el prefijo y acabarían en `404`.
+
+### 6.3 Verificación
+
+```bash
+# Gateway programado y con dirección (hostname del NLB)
+kubectl -n traefik get gateway public-gateway
+kubectl get gatewayclass traefik                      # ACCEPTED=True
+
+# Rutas y sus condiciones
+kubectl get httproute -A
+kubectl get httproute -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {range .status.parents[*].conditions[*]}{.type}={.status} {end}{"\n"}{end}'
+kubectl -n pacman describe httproute pacman
+
+# Pruebas extremo a extremo
+GW=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+curl -sI http://$GW/pacman            | head -3      # 301 -> /pacman/
+curl -s  -o /dev/null -w '%{http_code}\n' http://$GW/pacman/          # 200
+curl -s  http://$GW/pacman/highscores/list                            # JSON (MongoDB)
+curl -s  -o /dev/null -w '%{http_code}\n' http://$GW/no-existe       # 404
+```
+
+Resultado validado en el despliegue actual:
+
+| Ruta | Código |
+|---|---|
+| `/httpd-demo/`, `/pacman/`, `/guestbook/` | `200` |
+| `/pacman` | `301` → `/pacman/` |
+| `/pacman/highscores/list`, `/pacman/pacman-canvas.js`, `/guestbook/index.html` | `200` |
+| `/`, `/unknown` | `404` |
+
+Todos los `HTTPRoute` con `Accepted=True` y `ResolvedRefs=True`. Un único load balancer en AWS
+(`k8s-traefik-traefik-c6348a3ec5`, tipo `network`).
+
+### 6.4 Rollback de rutas
+
+- **Git (recomendado):** `git revert <sha>` del cambio en `httproute.yaml`. Argo CD restaura la ruta
+  anterior y Traefik la aplica en segundos, sin tocar el NLB.
+- **Retirar temporalmente una app del Gateway:** quitar `httproute.yaml` de `resources` en su overlay.
+  Con `prune` se borra el `HTTPRoute` y el prefijo pasa a devolver `404`; el resto de apps no se ven
+  afectadas.
+
+### 6.5 Diagnóstico
+
+| Síntoma | Comprobación | Causa habitual |
+|---|---|---|
+| `404` en `/<app>/` | `kubectl -n <app> get httproute <app> -o yaml` → `status.parents` | Ruta no aceptada (ver abajo) o prefijo mal escrito |
+| `Accepted=False`, `NotAllowedByListeners` | `kubectl get ns <app> --show-labels` | Falta la etiqueta `gateway-access=public` |
+| `Accepted=False`, `NoMatchingParent` | `parentRefs` | `name`, `namespace` o `sectionName: web` incorrectos |
+| `ResolvedRefs=False`, `BackendNotFound` | `kubectl -n <app> get svc` | Nombre o puerto del Service incorrectos |
+| `200` en `/<app>/` pero CSS/JS en `404` | DevTools del navegador | La app usa URLs absolutas, o falta la barra final (la redirección `Exact` lo evita) |
+| `503` | `kubectl -n <app> get endpoints <app>` | Sin pods `Ready` detrás del Service |
+| Gateway sin dirección | `kubectl -n traefik get svc traefik`, logs del AWS LB Controller | NLB no creado (IAM, `providerID`, subred) |
+| `HTTPRoute` no se aplica en Argo CD | `kubectl -n argocd get application <app>` | CRDs ausentes: revisar la `Application gateway-api-crds` (wave `-15`) |
+
