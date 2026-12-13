@@ -93,6 +93,26 @@ Uso actual, medido en el pod: 302 MiB usados de 4.9 GiB disponibles (7 %).
 
 ---
 
+### 5.1 ¿En qué nodo vuelve a arrancar el pod?
+
+El pod no vuelve necesariamente al mismo nodo: lo decide el scheduler. En este clúster, sin embargo, siempre
+acaba en `worker`, por dos restricciones:
+
+1. **Zona.** El PV tiene una `nodeAffinity` a `topology.kubernetes.io/zone: eu-west-1a`. Un EBS solo se
+   puede adjuntar a instancias de su misma zona, así que solo los nodos de `eu-west-1a` son candidatos.
+2. **Taint.** El nodo `cp` tiene el taint `node-role.kubernetes.io/control-plane`, y el pod de MongoDB no
+   tiene tolerancia para él. El único nodo elegible es `worker`. El `VolumeAttachment` actual confirma que
+   el volumen está adjunto a `worker`.
+
+Consecuencias:
+
+- **Con más workers en la misma zona**, el pod podría arrancar en cualquiera. El driver EBS CSI haría
+  `detach` del nodo antiguo y `attach` al nuevo. Con `strategy: Recreate` el pod antiguo se borra antes, así
+  que hay una parada mientras se desadjunta y vuelve a adjuntarse el volumen.
+- **En otra zona no puede arrancar**: el volumen no se puede adjuntar allí.
+- **Si `worker` falla**, el pod queda en `Pending` hasta que el nodo vuelva o se añada otro worker en
+  `eu-west-1a`. Moverlo a `cp` exigiría quitar el taint o añadir una tolerancia, lo que no se recomienda.
+
 ## 6. Recuperación de datos
 
 Por la política `Delete`, la única forma de conservar datos ante un borrado es hacer copias fuera del
